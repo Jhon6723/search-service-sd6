@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ProcessOcrCompletedUseCase } from '../search/application/use-cases/process-ocr-completed.use-case';
 import { SearchModule } from '../search/search.module';
 import {
   RABBITMQ_CONFIG,
@@ -7,6 +8,7 @@ import {
 } from '../shared/config/rabbitmq.config';
 import { JsonLogger } from '../shared/logging/json.logger';
 import { AmqpConnectionService } from './infrastructure/amqp/amqp-connection.service';
+import { AmqpConsumerService } from './infrastructure/amqp/amqp-consumer.service';
 
 /**
  * Entrypoint del indexador. Importar SearchModule asegura el indice al
@@ -28,6 +30,20 @@ import { AmqpConnectionService } from './infrastructure/amqp/amqp-connection.ser
           new JsonLogger('search-indexer-amqp'),
         ),
       inject: [RABBITMQ_CONFIG],
+    },
+    ProcessOcrCompletedUseCase,
+    {
+      provide: AmqpConsumerService,
+      useFactory: (
+        connectionService: AmqpConnectionService,
+        processOcrCompleted: ProcessOcrCompletedUseCase,
+      ) =>
+        new AmqpConsumerService(
+          connectionService,
+          processOcrCompleted,
+          new JsonLogger('search-indexer-consumer'),
+        ),
+      inject: [AmqpConnectionService, ProcessOcrCompletedUseCase],
     },
   ],
 })

@@ -28,6 +28,9 @@ export function maskAmqpUrl(rawUrl: string): string {
 export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
   private connection: amqp.ChannelModel | null = null;
   private channel: amqp.Channel | null = null;
+  private initPromise: Promise<void> | null = null;
+  private closePromise: Promise<void> | null = null;
+  private readonly drainHandlers: Array<() => Promise<void>> = [];
 
   constructor(
     @Inject(RABBITMQ_CONFIG) private readonly config: RabbitMqConfig,
@@ -35,11 +38,19 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    if (this.connection !== null) {
-      return;
+    await this.ensureConnected();
+  }
+
+  ensureConnected(): Promise<void> {
+    if (this.initPromise === null) {
+      this.initPromise = this.connect();
     }
 
-    await this.connect();
+    return this.initPromise;
+  }
+
+  registerDrainHandler(handler: () => Promise<void>): void {
+    this.drainHandlers.push(handler);
   }
 
   getChannel(): amqp.Channel {
@@ -51,6 +62,31 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    await this.close();
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise === null) {
+      this.closePromise = this.doClose();
+    }
+
+    return this.closePromise;
+  }
+
+  private async doClose(): Promise<void> {
+    await this.initPromise?.catch(() => undefined);
+
+    const handlers = this.drainHandlers.splice(0);
+
+    for (const handler of handlers) {
+      await handler().catch((error: unknown) => {
+        this.logger.warn(
+          `AMQP drain handler failed: ${this.describeError(error)}`,
+          'AmqpConnectionService',
+        );
+      });
+    }
+
     const channel = this.channel;
     const connection = this.connection;
 

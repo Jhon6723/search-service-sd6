@@ -193,6 +193,34 @@ describe('AmqpConnectionService', () => {
 
     expect(connectMock).toHaveBeenCalledTimes(1);
   });
+
+  it('shares a single connection attempt for concurrent callers', async () => {
+    const service = createService(logger);
+
+    await Promise.all([
+      service.ensureConnected(),
+      service.ensureConnected(),
+    ]);
+
+    expect(connectMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs drain handlers before closing the channel', async () => {
+    const service = createService(logger);
+    await service.onModuleInit();
+
+    const order: string[] = [];
+    channel.close.mockImplementation(async () => {
+      order.push('channel');
+    });
+    service.registerDrainHandler(async () => {
+      order.push('drain');
+    });
+
+    await service.close();
+
+    expect(order).toEqual(['drain', 'channel']);
+  });
 });
 
 describe('maskAmqpUrl', () => {
