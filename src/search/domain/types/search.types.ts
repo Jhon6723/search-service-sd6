@@ -4,6 +4,30 @@
 
 export type SearchMode = 'fulltext' | 'semantic' | 'hybrid';
 
+/**
+ * Bloque de permisos propagado por el contrato (ADR-0015). La fuente de
+ * verdad es el registro Document del monolito; el bloque es best-effort
+ * y cada campo puede estar ausente.
+ */
+export interface DocumentPermissions {
+  owner_user_id?: number;
+  viewer_user_ids?: number[];
+  viewer_group_ids?: number[];
+}
+
+/**
+ * Metadatos documentales del bloque metadata aditivo de OcrCompleted
+ * (ADR-0015): el plugin los lee del ORM de Django en la subida y viajan
+ * plugin -> ACL -> ocr_job -> evento sin reinterpretarse.
+ */
+export interface DocumentMetadata {
+  title?: string;
+  correspondent?: string;
+  document_type?: string;
+  tags?: string[];
+  permissions?: DocumentPermissions;
+}
+
 export interface OcrCompletedEvent {
   event_id: string;
   event_type: 'OcrCompleted';
@@ -12,15 +36,12 @@ export interface OcrCompletedEvent {
   payload: {
     job_id: string;
     external_reference: string;
-    title: string;
     text: string;
-    correspondent: string;
-    document_type: string;
-    tags: string[];
     language: string;
     page_count: number;
     result_ref: string;
-    created_at: string;
+    created_at?: string;
+    metadata?: DocumentMetadata;
   };
 }
 
@@ -38,6 +59,7 @@ export interface SearchDocumentRecord {
   result_ref: string;
   created_at: string;
   indexed_at: string;
+  permissions?: DocumentPermissions;
   embedding?: number[];
 }
 
