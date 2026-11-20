@@ -1,5 +1,6 @@
 import { requireEnv, validatePort } from './env.validation';
 
+export const SEARCH_CONFIG = Symbol('SEARCH_CONFIG');
 export const DEFAULT_INDEX_NAME = 'paperless_documents_v1';
 
 export interface SearchConfig {

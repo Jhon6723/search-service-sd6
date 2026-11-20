@@ -1,0 +1,66 @@
+import { Inject, Module, OnModuleInit } from '@nestjs/common';
+import { JsonLogger } from '../shared/logging/json.logger';
+import {
+  SEARCH_CONFIG,
+  loadSearchConfig,
+  SearchConfig,
+} from '../shared/config/search.config';
+import { SEARCH_INDEX_STORE } from './domain/ports/search-index-store.port';
+import {
+  EMBEDDING_PROVIDER,
+  EmbeddingProvider,
+} from './domain/ports/embedding-provider.port';
+import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elasticsearch-search.adapter';
+
+@Module({
+  providers: [
+    {
+      provide: SEARCH_CONFIG,
+      useFactory: loadSearchConfig,
+    },
+    {
+      provide: ElasticsearchSearchAdapter,
+      useFactory: (
+        config: SearchConfig,
+        embeddingProvider?: EmbeddingProvider,
+      ) =>
+        new ElasticsearchSearchAdapter(
+          config.elasticsearchNode,
+          config.indexName,
+          embeddingProvider,
+        ),
+      inject: [SEARCH_CONFIG, { token: EMBEDDING_PROVIDER, optional: true }],
+    },
+    {
+      provide: SEARCH_INDEX_STORE,
+      useExisting: ElasticsearchSearchAdapter,
+    },
+  ],
+  exports: [SEARCH_INDEX_STORE, ElasticsearchSearchAdapter],
+})
+export class SearchModule implements OnModuleInit {
+  constructor(
+    @Inject(ElasticsearchSearchAdapter)
+    private readonly adapter: ElasticsearchSearchAdapter,
+  ) {}
+
+  /**
+   * Migracion del indice paperless_documents_v1: ensureIndex es
+   * idempotente, el primer entrypoint en levantar (API o indexador) lo
+   * crea y los demas lo detectan existente. Si Elasticsearch aun no
+   * responde el boot continua igualmente —liveness debe sobrevivir— y
+   * la sonda de readiness reintenta el provisionamiento en cada llamada,
+   * de modo que el indice se crea en cuanto el cluster llega.
+   */
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.adapter.ensureIndex();
+    } catch (error) {
+      new JsonLogger('search-index-init').warn({
+        message:
+          'Index initialization deferred to readiness: Elasticsearch unreachable',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}

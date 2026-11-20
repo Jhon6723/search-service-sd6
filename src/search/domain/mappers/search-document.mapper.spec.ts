@@ -9,20 +9,27 @@ const event: OcrCompletedEvent = {
   payload: {
     job_id: 'job-1',
     external_reference: 'doc-42',
-    title: 'Factura EPM',
     text: 'pago de energia electrica',
-    correspondent: 'EPM',
-    document_type: 'factura',
-    tags: ['hogar', 'servicios'],
     language: 'es',
     page_count: 2,
     result_ref: 'outputs/job-1/archive.pdf',
     created_at: '2026-11-19T00:00:00Z',
+    metadata: {
+      title: 'Factura EPM',
+      correspondent: 'EPM',
+      document_type: 'factura',
+      tags: ['hogar', 'servicios'],
+      permissions: {
+        owner_user_id: 7,
+        viewer_user_ids: [7, 12],
+        viewer_group_ids: [3],
+      },
+    },
   },
 };
 
 describe('mapEventToSearchDocument', () => {
-  it('maps the event payload to an indexable record', () => {
+  it('maps the event payload and metadata to an indexable record', () => {
     const record = mapEventToSearchDocument(event);
 
     expect(record.document_id).toBe('doc-42');
@@ -37,8 +44,37 @@ describe('mapEventToSearchDocument', () => {
     expect(record.page_count).toBe(2);
     expect(record.result_ref).toBe('outputs/job-1/archive.pdf');
     expect(record.created_at).toBe('2026-11-19T00:00:00Z');
+    expect(record.permissions).toEqual({
+      owner_user_id: 7,
+      viewer_user_ids: [7, 12],
+      viewer_group_ids: [3],
+    });
     expect(record.indexed_at).toBeDefined();
     expect(record.embedding).toBeUndefined();
+  });
+
+  it('indexes a minimal event when the metadata block is absent', () => {
+    const minimal: OcrCompletedEvent = {
+      ...event,
+      payload: {
+        job_id: 'job-2',
+        external_reference: 'doc-9',
+        text: 'contenido ocr',
+        language: 'es',
+        page_count: 1,
+        result_ref: 'outputs/job-2/archive.pdf',
+      },
+    };
+
+    const record = mapEventToSearchDocument(minimal);
+
+    expect(record.document_id).toBe('doc-9');
+    expect(record.title).toBe('');
+    expect(record.correspondent).toBe('');
+    expect(record.document_type).toBe('');
+    expect(record.tags).toEqual([]);
+    expect(record.permissions).toBeUndefined();
+    expect(record.created_at).toBe('2026-11-20T00:00:00Z');
   });
 
   it('includes the embedding when a provider is given', () => {

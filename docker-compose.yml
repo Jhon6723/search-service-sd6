@@ -1,0 +1,49 @@
+# Entorno local del Microservicio de Busqueda (Database per Service:
+# el indice paperless_documents_v1 es propiedad exclusiva de este servicio).
+#
+#   docker compose up -d elasticsearch   # solo el motor
+#   docker compose up -d                 # motor + API
+#
+# El indice se crea solo al arrancar la API/indexador (ensureIndex en
+# SearchModule.onModuleInit); depend_on healthy ordena el arranque.
+services:
+  elasticsearch:
+    image: elasticsearch:8.15.0
+    container_name: sd6-search-es
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - cluster.routing.allocation.disk.threshold_enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsSL http://localhost:9200/_cluster/health | grep -q '\"status\":\"\\(green\\|yellow\\)\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  search-api:
+    build: .
+    container_name: sd6-search-api
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      SERVICE_NAME: search-service
+      ELASTICSEARCH_NODE: http://elasticsearch:9200
+      SEARCH_INDEX_NAME: paperless_documents_v1
+      # JWT requerido por la config fail-closed; apunta al realm local
+      # de Keycloak del stack de desarrollo (ocr-service#54).
+      JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8081/realms/paperless-ocr}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-search-api}
+      JWKS_URI: ${JWKS_URI:-http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs}
+    ports:
+      - "3000:3000"
+
+volumes:
+  es-data:
