@@ -49,8 +49,11 @@ export class ElasticsearchSearchAdapter implements SearchIndexStore {
   }
 
   /**
-   * Sonda de readiness: el cluster debe responder y no estar en rojo
-   * (amarillo es aceptable en despliegue single-node).
+   * Sonda de readiness: el cluster debe responder, no estar en rojo
+   * (amarillo es aceptable en despliegue single-node) y el indice debe
+   * estar provisionado. ensureIndex es idempotente, de modo que la sonda
+   * crea el indice de forma perezosa si el intento del boot encontro a
+   * Elasticsearch todavia apagado.
    */
   async ping(): Promise<void> {
     const res = await fetch(`${this.baseUrl}/_cluster/health`);
@@ -61,6 +64,7 @@ export class ElasticsearchSearchAdapter implements SearchIndexStore {
     if (health.status === 'red') {
       throw new Error('Elasticsearch cluster status is red');
     }
+    await this.ensureIndex();
   }
 
   async ensureIndex(): Promise<void> {

@@ -1,4 +1,5 @@
 import { Inject, Module, OnModuleInit } from '@nestjs/common';
+import { JsonLogger } from '../shared/logging/json.logger';
 import {
   SEARCH_CONFIG,
   loadSearchConfig,
@@ -46,12 +47,20 @@ export class SearchModule implements OnModuleInit {
   /**
    * Migracion del indice paperless_documents_v1: ensureIndex es
    * idempotente, el primer entrypoint en levantar (API o indexador) lo
-   * crea y los demas lo detectan existente. Si Elasticsearch no responde
-   * el proceso falla al boot, coherente con la config fail-closed;
-   * compose ordena el arranque con depends_on healthy y la readiness
-   * cubre caidas en caliente.
+   * crea y los demas lo detectan existente. Si Elasticsearch aun no
+   * responde el boot continua igualmente —liveness debe sobrevivir— y
+   * la sonda de readiness reintenta el provisionamiento en cada llamada,
+   * de modo que el indice se crea en cuanto el cluster llega.
    */
   async onModuleInit(): Promise<void> {
-    await this.adapter.ensureIndex();
+    try {
+      await this.adapter.ensureIndex();
+    } catch (error) {
+      new JsonLogger('search-index-init').warn({
+        message:
+          'Index initialization deferred to readiness: Elasticsearch unreachable',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }

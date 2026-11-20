@@ -131,10 +131,23 @@ describe('ElasticsearchSearchAdapter', () => {
   });
 
   describe('ping', () => {
-    it('resolves when the cluster reports green or yellow', async () => {
-      fetchMock.mockResolvedValueOnce(jsonResponse({ status: 'yellow' }));
+    it('resolves when the cluster is healthy and the index exists', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ status: 'yellow' }))
+        .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
       await expect(adapter.ping()).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('provisions the index lazily when it is still missing', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ status: 'green' }))
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(jsonResponse({ acknowledged: true }));
+
+      await expect(adapter.ping()).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
     it('throws when the cluster reports red', async () => {
