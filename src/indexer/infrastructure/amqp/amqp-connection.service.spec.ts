@@ -18,7 +18,7 @@ interface ChannelMock {
 }
 
 interface ConnectionMock {
-  createChannel: jest.Mock;
+  createConfirmChannel: jest.Mock;
   close: jest.Mock;
   on: jest.Mock;
 }
@@ -49,7 +49,7 @@ function createChannelMock(): ChannelMock {
 
 function createConnectionMock(channel: ChannelMock): ConnectionMock {
   return {
-    createChannel: jest.fn().mockResolvedValue(channel),
+    createConfirmChannel: jest.fn().mockResolvedValue(channel),
     close: jest.fn().mockResolvedValue(undefined),
     on: jest.fn(),
   };
@@ -98,7 +98,7 @@ describe('AmqpConnectionService', () => {
     expect(connectMock).toHaveBeenCalledWith(config.url, {
       timeout: 5000,
     });
-    expect(connection.createChannel).toHaveBeenCalledTimes(1);
+    expect(connection.createConfirmChannel).toHaveBeenCalledTimes(1);
     expect(channel.assertExchange).toHaveBeenCalledWith(
       'ocr.events',
       'topic',

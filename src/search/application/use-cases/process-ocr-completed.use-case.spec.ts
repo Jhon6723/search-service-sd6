@@ -37,8 +37,12 @@ interface IndexStoreMock {
 }
 
 interface ProcessedStoreMock {
-  isProcessed: jest.Mock<Promise<boolean>, [string]>;
+  tryClaim: jest.Mock<Promise<boolean>, [string]>;
   markProcessed: jest.Mock<Promise<void>, [string]>;
+}
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 describe('ProcessOcrCompletedUseCase', () => {
@@ -51,7 +55,7 @@ describe('ProcessOcrCompletedUseCase', () => {
       upsert: jest.fn().mockResolvedValue(undefined),
     };
     processedStore = {
-      isProcessed: jest.fn().mockResolvedValue(false),
+      tryClaim: jest.fn().mockResolvedValue(true),
       markProcessed: jest.fn().mockResolvedValue(undefined),
     };
     useCase = new ProcessOcrCompletedUseCase(
@@ -63,6 +67,7 @@ describe('ProcessOcrCompletedUseCase', () => {
   it('maps and indexes the document before marking the message as processed', async () => {
     const result = await useCase.execute(event, { messageId: 'msg-1' });
 
+    expect(processedStore.tryClaim).toHaveBeenCalledWith('msg-1');
     expect(indexStore.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         document_id: 'doc-42',
@@ -90,7 +95,7 @@ describe('ProcessOcrCompletedUseCase', () => {
   });
 
   it('does not index or mark a message that was already processed', async () => {
-    processedStore.isProcessed.mockResolvedValue(true);
+    processedStore.tryClaim.mockResolvedValue(false);
 
     const result = await useCase.execute(event, { messageId: 'msg-1' });
 
@@ -101,6 +106,34 @@ describe('ProcessOcrCompletedUseCase', () => {
       documentId: 'doc-42',
       eventId: 'evt-1',
     });
+  });
+
+  it('lets only one simultaneous delivery claim and index the message', async () => {
+    let releaseFirst!: (claimed: boolean) => void;
+    processedStore.tryClaim
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            releaseFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(false);
+
+    const first = useCase.execute(event, { messageId: 'msg-1' });
+    const second = useCase.execute(event, { messageId: 'msg-1' });
+
+    await flush();
+
+    expect(indexStore.upsert).not.toHaveBeenCalled();
+
+    releaseFirst(true);
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(indexStore.upsert).toHaveBeenCalledTimes(1);
+    expect(processedStore.markProcessed).toHaveBeenCalledTimes(1);
+    expect(firstResult.status).toBe('indexed');
+    expect(secondResult.status).toBe('duplicate');
   });
 
   it('does not mark the message when indexing fails', async () => {
@@ -125,8 +158,8 @@ describe('ProcessOcrCompletedUseCase', () => {
     expect(indexStore.upsert).toHaveBeenCalledTimes(1);
   });
 
-  it('does not index when the idempotency lookup fails', async () => {
-    processedStore.isProcessed.mockRejectedValue(
+  it('does not index when the idempotency claim fails', async () => {
+    processedStore.tryClaim.mockRejectedValue(
       new Error('processed event lookup failed'),
     );
 

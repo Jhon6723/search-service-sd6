@@ -37,7 +37,7 @@ export class ProcessOcrCompletedUseCase {
   ): Promise<OcrCompletedProcessingResult> {
     const document = mapEventToSearchDocument(event);
 
-    if (await this.processedEventStore.isProcessed(context.messageId)) {
+    if (!(await this.processedEventStore.tryClaim(context.messageId))) {
       return {
         status: 'duplicate',
         documentId: document.document_id,

@@ -6,6 +6,11 @@ import {
   processedEventsIndexName,
 } from '../search/infrastructure/elasticsearch/elasticsearch-processed-event.store';
 import { SearchModule } from '../search/search.module';
+import {
+  INDEXING_CONFIG,
+  IndexingConfig,
+  loadIndexingConfig,
+} from '../shared/config/indexing.config';
 import { loadSearchConfig } from '../shared/config/search.config';
 import {
   RABBITMQ_CONFIG,
@@ -15,6 +20,7 @@ import {
 import { JsonLogger } from '../shared/logging/json.logger';
 import { AmqpConnectionService } from './infrastructure/amqp/amqp-connection.service';
 import { AmqpConsumerService } from './infrastructure/amqp/amqp-consumer.service';
+import { AmqpRetryPublisher } from './infrastructure/amqp/amqp-retry.publisher';
 
 /**
  * Entrypoint del indexador. Importar SearchModule asegura el indice al
@@ -27,6 +33,19 @@ import { AmqpConsumerService } from './infrastructure/amqp/amqp-consumer.service
     {
       provide: RABBITMQ_CONFIG,
       useFactory: () => validateRabbitMqConfig(),
+    },
+    {
+      provide: INDEXING_CONFIG,
+      useFactory: () => loadIndexingConfig(),
+    },
+    {
+      provide: AmqpRetryPublisher,
+      useFactory: (connectionService: AmqpConnectionService) =>
+        new AmqpRetryPublisher(
+          connectionService,
+          new JsonLogger('search-indexer-retry'),
+        ),
+      inject: [AmqpConnectionService],
     },
     {
       provide: AmqpConnectionService,
@@ -53,13 +72,22 @@ import { AmqpConsumerService } from './infrastructure/amqp/amqp-consumer.service
       useFactory: (
         connectionService: AmqpConnectionService,
         processOcrCompleted: ProcessOcrCompletedUseCase,
+        retryPublisher: AmqpRetryPublisher,
+        config: IndexingConfig,
       ) =>
         new AmqpConsumerService(
           connectionService,
           processOcrCompleted,
+          retryPublisher,
           new JsonLogger('search-indexer-consumer'),
+          config.maxAttempts,
         ),
-      inject: [AmqpConnectionService, ProcessOcrCompletedUseCase],
+      inject: [
+        AmqpConnectionService,
+        ProcessOcrCompletedUseCase,
+        AmqpRetryPublisher,
+        INDEXING_CONFIG,
+      ],
     },
   ],
 })

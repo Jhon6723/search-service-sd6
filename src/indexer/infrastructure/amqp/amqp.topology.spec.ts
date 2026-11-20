@@ -1,5 +1,10 @@
 import type { Channel } from 'amqplib';
-import { declareTopology } from './amqp.topology';
+import {
+  AMQP_TOPOLOGY,
+  RETRY_BACKOFF_MS,
+  declareTopology,
+  retryQueueForNextAttempt,
+} from './amqp.topology';
 
 interface ChannelMock {
   assertExchange: jest.Mock;
@@ -59,11 +64,13 @@ describe('declareTopology', () => {
     );
   });
 
-  it('declares the retry queue with a TTL that dead-letters back to ocr.events', async () => {
+  it('declares progressive retry queues with their TTL and DLX', async () => {
     const channel = createChannelMock();
 
     await declareTopology(asChannel(channel));
 
+    expect(RETRY_BACKOFF_MS).toEqual([5000, 30000, 120000]);
+    expect(AMQP_TOPOLOGY.retryQueues).toHaveLength(3);
     expect(channel.assertQueue).toHaveBeenCalledWith(
       'search.indexing.retry.queue',
       {
@@ -71,6 +78,30 @@ describe('declareTopology', () => {
         arguments: {
           'x-queue-type': 'quorum',
           'x-message-ttl': 5000,
+          'x-dead-letter-exchange': 'ocr.events',
+          'x-dead-letter-routing-key': 'ocr.completed.v1',
+        },
+      },
+    );
+    expect(channel.assertQueue).toHaveBeenCalledWith(
+      'search.indexing.retry.30s.queue',
+      {
+        durable: true,
+        arguments: {
+          'x-queue-type': 'quorum',
+          'x-message-ttl': 30000,
+          'x-dead-letter-exchange': 'ocr.events',
+          'x-dead-letter-routing-key': 'ocr.completed.v1',
+        },
+      },
+    );
+    expect(channel.assertQueue).toHaveBeenCalledWith(
+      'search.indexing.retry.2m.queue',
+      {
+        durable: true,
+        arguments: {
+          'x-queue-type': 'quorum',
+          'x-message-ttl': 120000,
           'x-dead-letter-exchange': 'ocr.events',
           'x-dead-letter-routing-key': 'ocr.completed.v1',
         },
@@ -106,16 +137,30 @@ describe('declareTopology', () => {
     await declareTopology(asChannel(channel));
 
     expect(channel.assertExchange).toHaveBeenCalledTimes(4);
-    expect(channel.assertQueue).toHaveBeenCalledTimes(6);
+    expect(channel.assertQueue).toHaveBeenCalledTimes(10);
     expect(channel.bindQueue).toHaveBeenCalledTimes(4);
 
     expect(channel.assertQueue.mock.calls).toEqual([
       ['search.indexing.dlq', expect.any(Object)],
       ['search.indexing', expect.any(Object)],
       ['search.indexing.retry.queue', expect.any(Object)],
+      ['search.indexing.retry.30s.queue', expect.any(Object)],
+      ['search.indexing.retry.2m.queue', expect.any(Object)],
       ['search.indexing.dlq', expect.any(Object)],
       ['search.indexing', expect.any(Object)],
       ['search.indexing.retry.queue', expect.any(Object)],
+      ['search.indexing.retry.30s.queue', expect.any(Object)],
+      ['search.indexing.retry.2m.queue', expect.any(Object)],
     ]);
+  });
+});
+
+describe('retryQueueForNextAttempt', () => {
+  it('selects the progressive backoff queue and caps at the last level', () => {
+    expect(retryQueueForNextAttempt(2).ttlMs).toBe(5000);
+    expect(retryQueueForNextAttempt(3).ttlMs).toBe(30000);
+    expect(retryQueueForNextAttempt(4).ttlMs).toBe(120000);
+    expect(retryQueueForNextAttempt(5).ttlMs).toBe(120000);
+    expect(retryQueueForNextAttempt(1).ttlMs).toBe(5000);
   });
 });

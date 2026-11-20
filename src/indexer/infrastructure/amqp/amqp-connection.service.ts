@@ -27,7 +27,7 @@ export function maskAmqpUrl(rawUrl: string): string {
 @Injectable()
 export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
   private connection: amqp.ChannelModel | null = null;
-  private channel: amqp.Channel | null = null;
+  private channel: amqp.ConfirmChannel | null = null;
   private initPromise: Promise<void> | null = null;
   private closePromise: Promise<void> | null = null;
   private readonly drainHandlers: Array<() => Promise<void>> = [];
@@ -53,7 +53,7 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
     this.drainHandlers.push(handler);
   }
 
-  getChannel(): amqp.Channel {
+  getChannel(): amqp.ConfirmChannel {
     if (this.channel === null) {
       throw new Error('RabbitMQ channel is not initialized');
     }
@@ -147,7 +147,7 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
     });
 
     try {
-      const channel = await connection.createChannel();
+      const channel = await connection.createConfirmChannel();
 
       channel.on('error', (error) => {
         this.logger.error(

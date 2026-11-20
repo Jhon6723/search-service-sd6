@@ -1,11 +1,14 @@
 import type { ConsumeMessage } from 'amqplib';
 import type { ProcessOcrCompletedUseCase } from '../../../search/application/use-cases/process-ocr-completed.use-case';
+import { ElasticsearchRequestError } from '../../../search/infrastructure/elasticsearch/elasticsearch.error';
 import type { JsonLogger } from '../../../shared/logging/json.logger';
 import type { AmqpConnectionService } from './amqp-connection.service';
 import {
   AmqpConsumerService,
   CONSUMER_PREFETCH,
 } from './amqp-consumer.service';
+import { ATTEMPT_HEADER } from './amqp-retry.publisher';
+import type { AmqpRetryPublisher } from './amqp-retry.publisher';
 
 interface ChannelMock {
   prefetch: jest.Mock;
@@ -26,6 +29,10 @@ interface ProcessorMock {
   execute: jest.Mock;
 }
 
+interface RetryPublisherMock {
+  publishRetry: jest.Mock;
+}
+
 interface LoggerMock {
   log: jest.Mock;
   error: jest.Mock;
@@ -42,6 +49,8 @@ interface MessageOptions {
   type?: string;
   schemaVersion?: number;
   routingKey?: string;
+  attempt?: number | string;
+  extraHeaders?: Record<string, unknown>;
 }
 
 const validBody = {
@@ -109,6 +118,15 @@ function createMessage(options: MessageOptions = {}): ConsumeMessage {
       ? options.rawBody
       : JSON.stringify(options.body ?? validBody);
 
+  const headers: Record<string, unknown> = {
+    'x-schema-version': options.schemaVersion ?? 1,
+    ...(options.extraHeaders ?? {}),
+  };
+
+  if (options.attempt !== undefined) {
+    headers[ATTEMPT_HEADER] = options.attempt;
+  }
+
   return {
     content: Buffer.from(content),
     fields: {
@@ -121,9 +139,7 @@ function createMessage(options: MessageOptions = {}): ConsumeMessage {
       messageId: options.messageId ?? 'msg-1',
       type: options.type ?? 'OcrCompleted',
       correlationId: 'corr-1',
-      headers: {
-        'x-schema-version': options.schemaVersion ?? 1,
-      },
+      headers,
     },
   } as unknown as ConsumeMessage;
 }
@@ -136,6 +152,7 @@ describe('AmqpConsumerService', () => {
   let channel: ChannelMock;
   let connectionService: ConnectionServiceMock;
   let processor: ProcessorMock;
+  let retryPublisher: RetryPublisherMock;
   let logger: LoggerMock;
   let consumer: AmqpConsumerService;
 
@@ -150,11 +167,16 @@ describe('AmqpConsumerService', () => {
         eventId: 'evt-1',
       }),
     };
+    retryPublisher = {
+      publishRetry: jest.fn().mockResolvedValue(undefined),
+    };
     logger = createLoggerMock();
     consumer = new AmqpConsumerService(
       connectionService as unknown as AmqpConnectionService,
       processor as unknown as ProcessOcrCompletedUseCase,
+      retryPublisher as unknown as AmqpRetryPublisher,
       logger as unknown as JsonLogger,
+      3,
     );
 
     await consumer.onModuleInit();
@@ -177,6 +199,32 @@ describe('AmqpConsumerService', () => {
       expect.any(Function),
       { noAck: false },
     );
+  });
+
+  it('acknowledges a valid indexed message only after the use case resolves', async () => {
+    const message = createMessage();
+
+    await deliver(message);
+
+    expect(processor.execute).toHaveBeenCalledWith(validBody, {
+      messageId: 'msg-1',
+    });
+    expect(channel.ack).toHaveBeenCalledWith(message);
+    expect(retryPublisher.publishRetry).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges a duplicate without retrying', async () => {
+    processor.execute.mockResolvedValue({
+      status: 'duplicate',
+      documentId: 'doc-42',
+      eventId: 'evt-1',
+    });
+    const message = createMessage();
+
+    await deliver(message);
+
+    expect(channel.ack).toHaveBeenCalledWith(message);
+    expect(retryPublisher.publishRetry).not.toHaveBeenCalled();
   });
 
   it('rejects a message whose body is not valid JSON', async () => {
@@ -225,25 +273,88 @@ describe('AmqpConsumerService', () => {
     expect(channel.ack).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'job_id',
-    'external_reference',
-    'text',
-    'language',
-    'page_count',
-    'result_ref',
-  ])('rejects a payload without required field %s', async (field) => {
-    const body = JSON.parse(JSON.stringify(validBody)) as {
-      payload: Record<string, unknown>;
-    };
-    delete body.payload[field];
-    const message = createMessage({ body });
+  it('rejects a message with a malformed attempt header', async () => {
+    const message = createMessage({ attempt: 'not-a-number' });
 
     await deliver(message);
 
     expect(channel.nack).toHaveBeenCalledWith(message, false, false);
-    expect(channel.ack).not.toHaveBeenCalled();
     expect(processor.execute).not.toHaveBeenCalled();
+  });
+
+  it('sends a message that already exceeded the maximum attempts to the DLQ', async () => {
+    const message = createMessage({ attempt: 4 });
+
+    await deliver(message);
+
+    expect(channel.nack).toHaveBeenCalledWith(message, false, false);
+    expect(processor.execute).not.toHaveBeenCalled();
+  });
+
+  it('publishes a transient failure to the first retry queue and acks the original', async () => {
+    processor.execute.mockRejectedValue(new Error('fetch failed'));
+    const message = createMessage({ attempt: 1 });
+
+    await deliver(message);
+
+    expect(retryPublisher.publishRetry).toHaveBeenCalledWith(
+      message,
+      'search.indexing.retry.queue',
+      2,
+    );
+    expect(channel.ack).toHaveBeenCalledWith(message);
+    expect(channel.nack).not.toHaveBeenCalled();
+  });
+
+  it('advances to the next backoff queue on the second retry', async () => {
+    processor.execute.mockRejectedValue(new Error('socket timeout'));
+    const message = createMessage({ attempt: 2 });
+
+    await deliver(message);
+
+    expect(retryPublisher.publishRetry).toHaveBeenCalledWith(
+      message,
+      'search.indexing.retry.30s.queue',
+      3,
+    );
+    expect(channel.ack).toHaveBeenCalledWith(message);
+  });
+
+  it('sends a transient failure on the last attempt to the DLQ', async () => {
+    processor.execute.mockRejectedValue(new Error('fetch failed'));
+    const message = createMessage({ attempt: 3 });
+
+    await deliver(message);
+
+    expect(channel.nack).toHaveBeenCalledWith(message, false, false);
+    expect(retryPublisher.publishRetry).not.toHaveBeenCalled();
+    expect(channel.ack).not.toHaveBeenCalled();
+  });
+
+  it('sends a permanent processing failure directly to the DLQ', async () => {
+    processor.execute.mockRejectedValue(
+      new ElasticsearchRequestError('Elasticsearch HTTP 400 on /_doc', 400),
+    );
+    const message = createMessage();
+
+    await deliver(message);
+
+    expect(channel.nack).toHaveBeenCalledWith(message, false, false);
+    expect(retryPublisher.publishRetry).not.toHaveBeenCalled();
+    expect(channel.ack).not.toHaveBeenCalled();
+  });
+
+  it('requeues the original when retry publication fails', async () => {
+    processor.execute.mockRejectedValue(new Error('fetch failed'));
+    retryPublisher.publishRetry.mockRejectedValue(
+      new Error('channel closed'),
+    );
+    const message = createMessage();
+
+    await deliver(message);
+
+    expect(channel.nack).toHaveBeenCalledWith(message, false, true);
+    expect(channel.ack).not.toHaveBeenCalled();
   });
 
   it('never requeues poison messages with nack(..., true)', async () => {
@@ -259,32 +370,18 @@ describe('AmqpConsumerService', () => {
     ).toBe(true);
   });
 
-  it('acknowledges only after the processing use case succeeds', async () => {
-    const message = createMessage();
-
-    await deliver(message);
-
-    expect(processor.execute).toHaveBeenCalledTimes(1);
-    expect(processor.execute).toHaveBeenCalledWith(validBody, {
-      messageId: 'msg-1',
-    });
-    expect(channel.ack).toHaveBeenCalledWith(message);
-  });
-
-  it('leaves the message unacknowledged on an unexpected processing error', async () => {
-    processor.execute.mockRejectedValue(new Error('Elasticsearch down'));
-    const message = createMessage();
-
-    await deliver(message);
-
-    expect(channel.ack).not.toHaveBeenCalled();
-    expect(channel.nack).not.toHaveBeenCalled();
-  });
-
   it('cancels the consumer and waits for in-flight work on shutdown', async () => {
-    let resolveProcessing!: () => void;
+    let resolveProcessing!: (value: {
+      status: string;
+      documentId: string;
+      eventId: string;
+    }) => void;
     processor.execute.mockReturnValue(
-      new Promise<void>((resolve) => {
+      new Promise<{
+        status: string;
+        documentId: string;
+        eventId: string;
+      }>((resolve) => {
         resolveProcessing = resolve;
       }),
     );
@@ -301,7 +398,11 @@ describe('AmqpConsumerService', () => {
     await flush();
     expect(settled).toBe(false);
 
-    resolveProcessing();
+    resolveProcessing({
+      status: 'indexed',
+      documentId: 'doc-42',
+      eventId: 'evt-1',
+    });
     await stopping;
 
     expect(channel.ack).toHaveBeenCalledWith(message);

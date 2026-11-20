@@ -1,10 +1,27 @@
 import { createHash } from 'node:crypto';
 import type { ProcessedEventStore } from '../../application/ports/processed-event-store.port';
+import { ElasticsearchRequestError } from './elasticsearch.error';
 
 export const PROCESSED_EVENTS_INDEX_SUFFIX = '_processed_events';
 
+/**
+ * Duracion del lease de procesamiento. Es menor que el primer backoff
+ * (5 s) para que un reintento pueda reclamar el evento si el consumidor
+ * anterior cayo o fallo antes de marcarlo como procesado.
+ */
+export const PROCESSED_EVENT_CLAIM_LEASE_MS = 4000;
+
 export function processedEventsIndexName(indexName: string): string {
   return `${indexName}${PROCESSED_EVENTS_INDEX_SUFFIX}`;
+}
+
+interface StoredClaim {
+  _seq_no: number;
+  _primary_term: number;
+  _source?: {
+    state?: string;
+    lease_expires_at?: string;
+  };
 }
 
 export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
@@ -15,18 +32,69 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
     private readonly indexName: string,
   ) {}
 
-  async isProcessed(messageId: string): Promise<boolean> {
+  /**
+   * Crea el documento de reclamo con op_type=create. Si ya existe:
+   * - processed: otro consumidor ya completo el evento.
+   * - processing con lease vigente: otro consumidor lo esta procesando.
+   * - processing con lease vencido: se reclama con control optimista.
+   */
+  async tryClaim(messageId: string): Promise<boolean> {
     await this.ensureIndex();
 
-    const res = await fetch(this.documentUrl(messageId));
+    const created = await this.createClaim(messageId);
 
-    if (res.status === 404) {
+    if (created.ok) {
+      return true;
+    }
+
+    if (created.status !== 409) {
+      throw await this.requestError(
+        created,
+        `processed event claim`,
+      );
+    }
+
+    const current = await this.getClaim(messageId);
+
+    if (current === null) {
+      const retried = await this.createClaim(messageId);
+
+      if (retried.ok) {
+        return true;
+      }
+
+      if (retried.status === 409) {
+        return false;
+      }
+
+      throw await this.requestError(retried, 'processed event claim');
+    }
+
+    if (current._source?.state === 'processed') {
       return false;
     }
 
-    if (!res.ok) {
-      throw new Error(
-        `Elasticsearch HTTP ${res.status} on ${this.indexName} processed event lookup`,
+    const leaseExpiresAt = Date.parse(
+      current._source?.lease_expires_at ?? '',
+    );
+
+    if (
+      Number.isFinite(leaseExpiresAt) &&
+      leaseExpiresAt > Date.now()
+    ) {
+      return false;
+    }
+
+    const reclaimed = await this.writeClaim(messageId, current);
+
+    if (reclaimed.status === 409) {
+      return false;
+    }
+
+    if (!reclaimed.ok) {
+      throw await this.requestError(
+        reclaimed,
+        'processed event claim',
       );
     }
 
@@ -41,14 +109,15 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message_id: messageId,
+        state: 'processed',
         processed_at: new Date().toISOString(),
       }),
     });
 
     if (!res.ok) {
-      const body = await res.text();
-      throw new Error(
-        `Elasticsearch HTTP ${res.status} on ${this.indexName} processed event write: ${body}`,
+      throw await this.requestError(
+        res,
+        'processed event write',
       );
     }
   }
@@ -66,6 +135,73 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
     return this.ensureIndexPromise;
   }
 
+  private createClaim(messageId: string): Promise<Response> {
+    return fetch(
+      `${this.documentUrl(messageId)}?refresh=wait_for&op_type=create`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: this.claimBody(messageId),
+      },
+    );
+  }
+
+  private writeClaim(
+    messageId: string,
+    current: StoredClaim,
+  ): Promise<Response> {
+    return fetch(
+      `${this.documentUrl(messageId)}?refresh=wait_for&if_seq_no=${current._seq_no}&if_primary_term=${current._primary_term}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: this.claimBody(messageId),
+      },
+    );
+  }
+
+  private claimBody(messageId: string): string {
+    const now = Date.now();
+
+    return JSON.stringify({
+      message_id: messageId,
+      state: 'processing',
+      claimed_at: new Date(now).toISOString(),
+      lease_expires_at: new Date(
+        now + PROCESSED_EVENT_CLAIM_LEASE_MS,
+      ).toISOString(),
+    });
+  }
+
+  private async getClaim(
+    messageId: string,
+  ): Promise<StoredClaim | null> {
+    const res = await fetch(this.documentUrl(messageId));
+
+    if (res.status === 404) {
+      return null;
+    }
+
+    if (!res.ok) {
+      throw await this.requestError(res, 'processed event lookup');
+    }
+
+    return (await res.json()) as StoredClaim;
+  }
+
+  private async requestError(
+    res: Response,
+    operation: string,
+  ): Promise<ElasticsearchRequestError> {
+    const body = await res.text();
+
+    return new ElasticsearchRequestError(
+      `Elasticsearch HTTP ${res.status} on ${this.indexName} ${operation}: ${body}`,
+      res.status,
+      this.indexName,
+    );
+  }
+
   private async createIndexIfMissing(): Promise<void> {
     const head = await fetch(`${this.baseUrl}/${this.indexName}`, {
       method: 'HEAD',
@@ -76,8 +212,10 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
     }
 
     if (head.status !== 404) {
-      throw new Error(
+      throw new ElasticsearchRequestError(
         `Elasticsearch HTTP ${head.status} checking processed events index`,
+        head.status,
+        this.indexName,
       );
     }
 
@@ -92,6 +230,9 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
         mappings: {
           properties: {
             message_id: { type: 'keyword' },
+            state: { type: 'keyword' },
+            claimed_at: { type: 'date' },
+            lease_expires_at: { type: 'date' },
             processed_at: { type: 'date' },
           },
         },
@@ -100,8 +241,10 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
 
     if (!res.ok) {
       const body = await res.text();
-      throw new Error(
+      throw new ElasticsearchRequestError(
         `Elasticsearch HTTP ${res.status} creating processed events index: ${body}`,
+        res.status,
+        this.indexName,
       );
     }
   }

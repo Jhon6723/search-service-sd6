@@ -1,5 +1,6 @@
 import { EmbeddingProvider } from '../../domain/ports/embedding-provider.port';
 import { SearchIndexStore } from '../../domain/ports/search-index-store.port';
+import { ElasticsearchRequestError } from './elasticsearch.error';
 import {
   SearchDocumentRecord,
   SearchHitItem,
@@ -41,8 +42,10 @@ export class ElasticsearchSearchAdapter implements SearchIndexStore {
     });
     if (!res.ok) {
       const body = await res.text();
-      throw new Error(
+      throw new ElasticsearchRequestError(
         `Elasticsearch HTTP ${res.status} on ${path}: ${body}`,
+        res.status,
+        path,
       );
     }
     return (await res.json()) as T;
@@ -58,7 +61,11 @@ export class ElasticsearchSearchAdapter implements SearchIndexStore {
   async ping(): Promise<void> {
     const res = await fetch(`${this.baseUrl}/_cluster/health`);
     if (!res.ok) {
-      throw new Error(`Elasticsearch cluster health HTTP ${res.status}`);
+      throw new ElasticsearchRequestError(
+        `Elasticsearch cluster health HTTP ${res.status}`,
+        res.status,
+        '/_cluster/health',
+      );
     }
     const health = (await res.json()) as { status?: string };
     if (health.status === 'red') {

@@ -5,10 +5,20 @@ import {
 } from '@nestjs/common';
 import type * as amqp from 'amqplib';
 import { ProcessOcrCompletedUseCase } from '../../../search/application/use-cases/process-ocr-completed.use-case';
+import { DEFAULT_INDEXING_MAX_ATTEMPTS } from '../../../shared/config/indexing.config';
 import { JsonLogger } from '../../../shared/logging/json.logger';
 import { AmqpConnectionService } from './amqp-connection.service';
-import { AMQP_TOPOLOGY } from './amqp.topology';
+import {
+  ATTEMPT_HEADER,
+  AmqpRetryPublisher,
+} from './amqp-retry.publisher';
+import {
+  AMQP_TOPOLOGY,
+  retryQueueForNextAttempt,
+} from './amqp.topology';
 import { parseOcrCompletedMessage } from './ocr-completed.validator';
+import { PoisonMessageError } from './poison-message.error';
+import { classifyProcessingError } from './processing-error-classifier';
 
 export const CONSUMER_PREFETCH = 1;
 
@@ -22,7 +32,9 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly connectionService: AmqpConnectionService,
     private readonly processOcrCompleted: ProcessOcrCompletedUseCase,
+    private readonly retryPublisher: AmqpRetryPublisher,
     private readonly logger: JsonLogger,
+    private readonly maxAttempts: number = DEFAULT_INDEXING_MAX_ATTEMPTS,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -61,7 +73,7 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
 
     this.consumerTag = consumerTag;
     this.logger.log(
-      `Consuming ${AMQP_TOPOLOGY.indexingQueue} with prefetch ${CONSUMER_PREFETCH}`,
+      `Consuming ${AMQP_TOPOLOGY.indexingQueue} with prefetch ${CONSUMER_PREFETCH} and max attempts ${this.maxAttempts}`,
       'AmqpConsumerService',
     );
   }
@@ -105,12 +117,23 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
     message: amqp.ConsumeMessage,
   ): Promise<void> {
     let parsed: ReturnType<typeof parseOcrCompletedMessage>;
+    let attempt: number;
 
     try {
       parsed = parseOcrCompletedMessage(message);
+      attempt = this.readAttempt(message);
     } catch (error) {
       this.logger.warn(
         `Rejecting non-processable OcrCompleted message: ${this.describeError(error)}`,
+        'AmqpConsumerService',
+      );
+      this.nackPermanently(message);
+      return;
+    }
+
+    if (attempt > this.maxAttempts) {
+      this.logger.warn(
+        `OcrCompleted message ${parsed.messageId} exceeded max attempts (${attempt}/${this.maxAttempts}); sending to DLQ`,
         'AmqpConsumerService',
       );
       this.nackPermanently(message);
@@ -123,15 +146,73 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
       });
       this.acknowledge(message);
       this.logger.log(
-        `OcrCompleted message ${parsed.messageId} ${result.status}; acknowledged`,
+        `OcrCompleted message ${parsed.messageId} ${result.status}; acknowledged (attempt ${attempt}/${this.maxAttempts})`,
         'AmqpConsumerService',
       );
+      return;
     } catch (error) {
+      const kind = classifyProcessingError(error);
+
+      if (kind === 'permanent') {
+        this.logger.error(
+          `Permanent error processing OcrCompleted message ${parsed.messageId}; sending to DLQ: ${this.describeError(error)}`,
+          'AmqpConsumerService',
+        );
+        this.nackPermanently(message);
+        return;
+      }
+    }
+
+    if (attempt >= this.maxAttempts) {
       this.logger.error(
-        `Unexpected error processing OcrCompleted message ${parsed.messageId}; leaving it unacknowledged: ${this.describeError(error)}`,
+        `Transient error processing OcrCompleted message ${parsed.messageId} on the last attempt (${attempt}/${this.maxAttempts}); sending to DLQ`,
         'AmqpConsumerService',
+      );
+      this.nackPermanently(message);
+      return;
+    }
+
+    const retryQueue = retryQueueForNextAttempt(attempt + 1);
+
+    try {
+      await this.retryPublisher.publishRetry(
+        message,
+        retryQueue.queue,
+        attempt + 1,
+      );
+    } catch (publishError) {
+      this.logger.error(
+        `Failed to publish retry for OcrCompleted message ${parsed.messageId}; requeueing the original: ${this.describeError(publishError)}`,
+        'AmqpConsumerService',
+      );
+      this.nackRequeue(message);
+      return;
+    }
+
+    this.acknowledge(message);
+    this.logger.log(
+      `Transient error processing OcrCompleted message ${parsed.messageId}; retry ${attempt + 1}/${this.maxAttempts} scheduled in ${retryQueue.queue} with TTL ${retryQueue.ttlMs} ms`,
+      'AmqpConsumerService',
+    );
+  }
+
+  private readAttempt(message: amqp.ConsumeMessage): number {
+    const raw = message.properties.headers?.[ATTEMPT_HEADER];
+
+    if (raw === undefined) {
+      return 1;
+    }
+
+    const attempt =
+      typeof raw === 'number' ? raw : Number.parseInt(String(raw), 10);
+
+    if (!Number.isSafeInteger(attempt) || attempt < 1) {
+      throw new PoisonMessageError(
+        `${ATTEMPT_HEADER} must be a positive integer`,
       );
     }
+
+    return attempt;
   }
 
   private acknowledge(message: amqp.ConsumeMessage): void {
@@ -151,6 +232,17 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error(
         `Failed to nack AMQP message: ${this.describeError(error)}`,
+        'AmqpConsumerService',
+      );
+    }
+  }
+
+  private nackRequeue(message: amqp.ConsumeMessage): void {
+    try {
+      this.connectionService.getChannel().nack(message, false, true);
+    } catch (error) {
+      this.logger.error(
+        `Failed to requeue AMQP message: ${this.describeError(error)}`,
         'AmqpConsumerService',
       );
     }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   ElasticsearchProcessedEventStore,
+  PROCESSED_EVENT_CLAIM_LEASE_MS,
   processedEventsIndexName,
 } from './elasticsearch-processed-event.store';
 
@@ -12,7 +13,12 @@ function response(status: number, body = ''): Response {
     ok: status >= 200 && status < 300,
     status,
     text: async () => body,
+    json: async () => JSON.parse(body),
   } as Response;
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return response(status, JSON.stringify(body));
 }
 
 function documentId(messageId: string): string {
@@ -23,7 +29,7 @@ describe('ElasticsearchProcessedEventStore', () => {
   const fetchMock = jest.fn();
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    fetchMock.mockReset();
     global.fetch = fetchMock as unknown as typeof fetch;
   });
 
@@ -33,41 +39,135 @@ describe('ElasticsearchProcessedEventStore', () => {
     );
   });
 
-  it('reports an unknown message as not processed', async () => {
+  it('claims a new message atomically with a processing lease', async () => {
     fetchMock
       .mockResolvedValueOnce(response(404))
       .mockResolvedValueOnce(response(200))
-      .mockResolvedValueOnce(response(404));
+      .mockResolvedValueOnce(jsonResponse(201, { result: 'created' }));
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.isProcessed('msg-1')).resolves.toBe(false);
+    await expect(store.tryClaim('msg-1')).resolves.toBe(true);
 
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      `${baseUrl}/${indexName}`,
-      { method: 'HEAD' },
-    );
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
-      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}`,
+      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}?refresh=wait_for&op_type=create`,
+      expect.objectContaining({
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const body = JSON.parse(
+      fetchMock.mock.calls[2][1].body as string,
+    ) as Record<string, string>;
+    expect(body.message_id).toBe('msg-1');
+    expect(body.state).toBe('processing');
+    expect(Date.parse(body.lease_expires_at)).toBeGreaterThan(Date.now());
+    expect(Date.parse(body.lease_expires_at)).toBeLessThanOrEqual(
+      Date.now() + PROCESSED_EVENT_CLAIM_LEASE_MS,
     );
   });
 
-  it('reports a stored message as processed', async () => {
+  it('does not claim an already processed message', async () => {
     fetchMock
       .mockResolvedValueOnce(response(200))
-      .mockResolvedValueOnce(response(200, '{"found":true}'));
+      .mockResolvedValueOnce(
+        jsonResponse(409, { error: 'version conflict' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          _seq_no: 3,
+          _primary_term: 1,
+          _source: { state: 'processed' },
+        }),
+      );
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.isProcessed('msg-1')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-1')).resolves.toBe(false);
   });
 
-  it('marks a message as processed using a deterministic document id', async () => {
+  it('does not claim a message with a live processing lease', async () => {
     fetchMock
       .mockResolvedValueOnce(response(200))
-      .mockResolvedValueOnce(response(201));
+      .mockResolvedValueOnce(
+        jsonResponse(409, { error: 'version conflict' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          _seq_no: 3,
+          _primary_term: 1,
+          _source: {
+            state: 'processing',
+            lease_expires_at: new Date(Date.now() + 1000).toISOString(),
+          },
+        }),
+      );
+
+    const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
+
+    await expect(store.tryClaim('msg-1')).resolves.toBe(false);
+  });
+
+  it('reclaims an expired lease with optimistic concurrency', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200))
+      .mockResolvedValueOnce(
+        jsonResponse(409, { error: 'version conflict' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          _seq_no: 7,
+          _primary_term: 2,
+          _source: {
+            state: 'processing',
+            lease_expires_at: new Date(Date.now() - 1).toISOString(),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { result: 'updated' }));
+
+    const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
+
+    await expect(store.tryClaim('msg-1')).resolves.toBe(true);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}?refresh=wait_for&if_seq_no=7&if_primary_term=2`,
+      expect.objectContaining({ method: 'PUT' }),
+    );
+  });
+
+  it('loses an optimistic race for an expired lease', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200))
+      .mockResolvedValueOnce(
+        jsonResponse(409, { error: 'version conflict' }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          _seq_no: 7,
+          _primary_term: 2,
+          _source: {
+            state: 'processing',
+            lease_expires_at: new Date(Date.now() - 1).toISOString(),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(409, { error: 'version conflict' }),
+      );
+
+    const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
+
+    await expect(store.tryClaim('msg-1')).resolves.toBe(false);
+  });
+
+  it('marks a claimed message as processed', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200))
+      .mockResolvedValueOnce(jsonResponse(200, { result: 'updated' }));
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
@@ -84,8 +184,9 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const body = JSON.parse(
       fetchMock.mock.calls[1][1].body as string,
-    ) as Record<string, unknown>;
+    ) as Record<string, string>;
     expect(body.message_id).toBe('msg-1');
+    expect(body.state).toBe('processed');
     expect(typeof body.processed_at).toBe('string');
   });
 
@@ -93,33 +194,30 @@ describe('ElasticsearchProcessedEventStore', () => {
     fetchMock
       .mockResolvedValueOnce(response(404))
       .mockResolvedValueOnce(response(200))
-      .mockResolvedValueOnce(response(404))
-      .mockResolvedValueOnce(response(200));
+      .mockResolvedValueOnce(jsonResponse(201, { result: 'created' }))
+      .mockResolvedValueOnce(jsonResponse(201, { result: 'created' }));
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.isProcessed('msg-1')).resolves.toBe(false);
-    await expect(store.isProcessed('msg-2')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-1')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-2')).resolves.toBe(true);
 
     const headCalls = fetchMock.mock.calls.filter(
       (call: unknown[]) =>
         (call[1] as { method?: string } | undefined)?.method === 'HEAD',
     );
     expect(headCalls).toHaveLength(1);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      `${baseUrl}/${indexName}`,
-      expect.objectContaining({ method: 'PUT' }),
-    );
   });
 
-  it('fails closed when the index cannot be checked', async () => {
-    fetchMock.mockResolvedValueOnce(response(500, 'cluster unavailable'));
+  it('fails closed when the claim cannot be created', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(200))
+      .mockResolvedValueOnce(response(400, 'malformed claim'));
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.isProcessed('msg-1')).rejects.toThrow(
-      'Elasticsearch HTTP 500 checking processed events index',
+    await expect(store.tryClaim('msg-1')).rejects.toThrow(
+      'Elasticsearch HTTP 400 on paperless_documents_v1_processed_events processed event claim: malformed claim',
     );
   });
 
