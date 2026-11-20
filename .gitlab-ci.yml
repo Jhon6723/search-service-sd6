@@ -1,0 +1,93 @@
+stages:
+  - build
+  - test
+  - deploy
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+default:
+  tags:
+    - saas-linux-small-amd64
+  interruptible: true
+
+.docker:
+  image: docker:27.5.1-cli
+  services:
+    - name: docker:27.5.1-dind
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: /certs/client
+  before_script:
+    - docker info
+    - export IMAGE_REPOSITORY="$(printf '%s' "$CI_REGISTRY_IMAGE" | tr '[:upper:]' '[:lower:]')"
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" --username "$CI_REGISTRY_USER" --password-stdin
+
+build_image:
+  extends: .docker
+  stage: build
+  script:
+    - export CANDIDATE_TAG="${IMAGE_REPOSITORY}/ci:${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - docker build --pull --platform linux/amd64 --provenance=false --tag "$CANDIDATE_TAG" .
+    - docker push "$CANDIDATE_TAG"
+    - printf 'CANDIDATE_IMAGE=%s\n' "$(docker image inspect --format '{{index .RepoDigests 0}}' "$CANDIDATE_TAG")" > candidate.env
+    - cat candidate.env
+  artifacts:
+    reports:
+      dotenv: candidate.env
+    expire_in: 1 week
+
+verify_code:
+  stage: test
+  image: node:20-bookworm-slim
+  dependencies: []
+  script:
+    - npm ci --no-audit --no-fund
+    - npm run typecheck
+    - npm run build
+    - npm run lint
+    - npm test -- --ci --coverage --coverageReporters=text --coverageReporters=lcov --coverageReporters=cobertura
+  artifacts:
+    when: always
+    paths:
+      - coverage/
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage/cobertura-coverage.xml
+    expire_in: 1 week
+
+smoke_image:
+  extends: .docker
+  stage: test
+  dependencies:
+    - build_image
+  script:
+    - sh ci/smoke.sh
+
+publish_image:
+  extends: .docker
+  stage: deploy
+  dependencies:
+    - build_image
+    - verify_code
+    - smoke_image
+  interruptible: false
+  resource_group: registry-publication
+  script:
+    - sh ci/publish.sh
+  artifacts:
+    paths:
+      - publication.env
+    reports:
+      dotenv: publication.env
+    expire_in: 1 week

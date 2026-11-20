@@ -1,0 +1,36 @@
+# ==========================================
+# Etapa 1: Build (instalacion y compilacion)
+# ==========================================
+FROM node:20.19.5-alpine AS builder
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
+
+RUN npm run build
+
+# ==========================================
+# Etapa 2: Produccion (imagen minima, usuario no root)
+# ==========================================
+FROM node:20.19.5-alpine AS production
+
+ENV NODE_ENV=production
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+
+COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --chown=node:node docker/healthcheck-api.cjs ./
+
+USER node
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "healthcheck-api.cjs"]
+
+CMD ["node", "dist/main.js"]
