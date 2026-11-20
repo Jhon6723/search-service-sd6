@@ -1,0 +1,39 @@
+{
+  "name": "search-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Search microservice with clean architecture: HTTP query API and AMQP indexer fed by OcrCompleted events",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "build:watch": "tsc -p tsconfig.build.json --watch",
+    "start:api": "node dist/main.js",
+    "start:indexer": "node dist/indexer/main.js",
+    "test": "jest --runInBand",
+    "test:cov": "jest --runInBand --coverage",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
+    "lint:fix": "eslint \"src/**/*.ts\" \"test/**/*.ts\" --fix",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@nestjs/common": "11.2.9",
+    "@nestjs/core": "11.2.9",
+    "@nestjs/platform-express": "11.2.9",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@nestjs/testing": "11.2.9",
+    "@types/express": "5.0.6",
+    "@types/jest": "30.0.0",
+    "@types/node": "20.19.43",
+    "@types/supertest": "7.2.1",
+    "eslint": "9.39.5",
+    "globals": "16.5.0",
+    "jest": "30.5.2",
+    "supertest": "7.3.2",
+    "ts-jest": "29.4.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2"
+  }
+}
