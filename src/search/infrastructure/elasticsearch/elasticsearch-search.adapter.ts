@@ -1,0 +1,339 @@
+import { EmbeddingProvider } from '../../domain/ports/embedding-provider.port';
+import {
+  OcrCompletedEvent,
+  SearchHitItem,
+  SearchMode,
+  SearchQueryParams,
+  SearchResponseDto,
+  SuggestResponseDto,
+} from '../../domain/types/search.types';
+import { mapEventToSearchDocument } from '../../domain/mappers/search-document.mapper';
+import { SYNTHETIC_EMBEDDING_DIMS } from '../embedding/synthetic-embedding.provider';
+
+/**
+ * Semilla del adaptador de Elasticsearch portada desde la PoC
+ * (ocr-service/pocs/search-poc/src/elastic.adapter.ts). En
+ * search-service#2 se conecta detras del puerto de dominio
+ * SearchIndexStore y del readiness del servicio.
+ */
+export class ElasticsearchSearchAdapter {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly indexName: string,
+    private readonly embeddingProvider?: EmbeddingProvider,
+  ) {}
+
+  private async request<T = unknown>(
+    path: string,
+    init?: RequestInit,
+  ): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(
+        `Elasticsearch HTTP ${res.status} on ${path}: ${body}`,
+      );
+    }
+    return (await res.json()) as T;
+  }
+
+  async ping(): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/_cluster/health`);
+    if (!res.ok) {
+      throw new Error(`Elasticsearch cluster health HTTP ${res.status}`);
+    }
+  }
+
+  async ensureIndex(): Promise<void> {
+    const headRes = await fetch(`${this.baseUrl}/${this.indexName}`, {
+      method: 'HEAD',
+    });
+    if (headRes.ok) {
+      return;
+    }
+
+    await this.request(`/${this.indexName}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          number_of_shards: 1,
+          number_of_replicas: 0,
+          refresh_interval: '1s',
+          analysis: {
+            analyzer: {
+              spanish_custom: {
+                type: 'spanish',
+              },
+            },
+          },
+        },
+        mappings: {
+          properties: {
+            document_id: { type: 'keyword' },
+            job_id: { type: 'keyword' },
+            last_event_id: { type: 'keyword' },
+            title: {
+              type: 'text',
+              analyzer: 'spanish_custom',
+              fields: {
+                raw: { type: 'keyword' },
+              },
+            },
+            title_suggest: {
+              type: 'completion',
+              analyzer: 'simple',
+            },
+            content: {
+              type: 'text',
+              analyzer: 'spanish_custom',
+            },
+            correspondent: { type: 'keyword' },
+            document_type: { type: 'keyword' },
+            tags: { type: 'keyword' },
+            language: { type: 'keyword' },
+            page_count: { type: 'integer' },
+            result_ref: { type: 'keyword', index: false },
+            created_at: { type: 'date' },
+            indexed_at: { type: 'date' },
+            permissions: {
+              properties: {
+                users: { type: 'keyword' },
+                groups: { type: 'keyword' },
+              },
+            },
+            embedding: {
+              type: 'dense_vector',
+              dims: SYNTHETIC_EMBEDDING_DIMS,
+              index: true,
+              similarity: 'cosine',
+            },
+          },
+        },
+      }),
+    });
+  }
+
+  async indexEventIdempotent(
+    event: OcrCompletedEvent,
+    refresh = false,
+  ): Promise<void> {
+    const doc = mapEventToSearchDocument(event, this.embeddingProvider);
+    const body = {
+      ...doc,
+      title_suggest: {
+        input: [doc.title, `${doc.document_type} ${doc.correspondent}`],
+        weight: Math.max(1, 20 - (doc.page_count % 10)),
+      },
+    };
+    const qs = refresh ? '?refresh=true' : '';
+    await this.request(
+      `/${this.indexName}/_doc/${encodeURIComponent(doc.document_id)}${qs}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  async countDocuments(): Promise<number> {
+    const res = await this.request<{ count: number }>(
+      `/${this.indexName}/_count`,
+    );
+    return res.count;
+  }
+
+  async search(params: SearchQueryParams): Promise<SearchResponseDto> {
+    const start = performance.now();
+    const q = (params.q || '').trim();
+    const mode: SearchMode = params.mode || 'fulltext';
+    const page = Math.max(1, Number(params.page || 1));
+    const pageSize = Math.min(50, Math.max(1, Number(params.page_size || 10)));
+    const from = (page - 1) * pageSize;
+
+    const filterClauses: Record<string, unknown>[] = [];
+    if (params.document_type) {
+      filterClauses.push({ term: { document_type: params.document_type } });
+    }
+    if (params.correspondent) {
+      filterClauses.push({ term: { correspondent: params.correspondent } });
+    }
+    if (params.tag) {
+      filterClauses.push({ term: { tags: params.tag } });
+    }
+    if (params.date_from || params.date_to) {
+      const range: Record<string, string> = {};
+      if (params.date_from) range.gte = params.date_from;
+      if (params.date_to) range.lte = params.date_to;
+      filterClauses.push({ range: { created_at: range } });
+    }
+
+    const esBody: Record<string, unknown> = {
+      from,
+      size: pageSize,
+      track_total_hits: true,
+      highlight: {
+        pre_tags: ['<mark>'],
+        post_tags: ['</mark>'],
+        fields: {
+          title: { number_of_fragments: 1 },
+          content: { fragment_size: 160, number_of_fragments: 2 },
+        },
+      },
+    };
+
+    if (mode === 'semantic' && q && this.embeddingProvider) {
+      esBody.knn = {
+        field: 'embedding',
+        query_vector: this.embeddingProvider.embed(q),
+        k: Math.max(10, pageSize),
+        num_candidates: 50,
+        ...(filterClauses.length > 0 ? { filter: filterClauses } : {}),
+      };
+    } else if (mode === 'hybrid' && q && this.embeddingProvider) {
+      esBody.query = {
+        bool: {
+          should: [
+            {
+              multi_match: {
+                query: q,
+                fields: ['title^3', 'content'],
+                fuzziness: 'AUTO',
+              },
+            },
+          ],
+          filter: filterClauses,
+        },
+      };
+      esBody.knn = {
+        field: 'embedding',
+        query_vector: this.embeddingProvider.embed(q),
+        k: Math.max(10, pageSize),
+        num_candidates: 50,
+        boost: 0.6,
+        ...(filterClauses.length > 0 ? { filter: filterClauses } : {}),
+      };
+    } else {
+      esBody.query = {
+        bool: {
+          must: q
+            ? [
+                {
+                  multi_match: {
+                    query: q,
+                    fields: ['title^3', 'content'],
+                    fuzziness: 'AUTO',
+                  },
+                },
+              ]
+            : [{ match_all: {} }],
+          filter: filterClauses,
+        },
+      };
+    }
+
+    const res = await this.request<{
+      hits?: {
+        total?: { value: number };
+        hits?: Array<{
+          _score: number | null;
+          _source: SearchHitItem & { content: string };
+          highlight?: Record<string, string[]>;
+        }>;
+      };
+    }>(`/${this.indexName}/_search`, {
+      method: 'POST',
+      body: JSON.stringify(esBody),
+    });
+
+    const tookMs = Number((performance.now() - start).toFixed(2));
+    const hits = res.hits?.hits || [];
+    const items: SearchHitItem[] = hits.map((h) => {
+      const src = h._source;
+      const highlights: string[] = [
+        ...(h.highlight?.title || []),
+        ...(h.highlight?.content || []),
+      ];
+      return {
+        document_id: src.document_id,
+        job_id: src.job_id,
+        title: src.title,
+        correspondent: src.correspondent,
+        document_type: src.document_type,
+        tags: src.tags,
+        page_count: src.page_count,
+        created_at: src.created_at,
+        score: Number((h._score || 0).toFixed(4)),
+        highlights:
+          highlights.length > 0
+            ? highlights
+            : [src.content.slice(0, 140) + '...'],
+      };
+    });
+
+    return {
+      engine: 'elasticsearch',
+      mode,
+      query: q,
+      total: res.hits?.total?.value ?? items.length,
+      page,
+      page_size: pageSize,
+      took_ms: tookMs,
+      items,
+    };
+  }
+
+  async suggest(prefix: string, limit = 5): Promise<SuggestResponseDto> {
+    const start = performance.now();
+    const cleanPrefix = prefix.trim();
+    const res = await this.request<{
+      suggest?: {
+        title_suggester?: Array<{
+          options?: Array<{
+            text: string;
+            _score: number;
+            _source?: { title?: string; document_id?: string; document_type?: string };
+          }>;
+        }>;
+      };
+    }>(`/${this.indexName}/_search`, {
+      method: 'POST',
+      body: JSON.stringify({
+        size: 0,
+        _source: ['document_id', 'title', 'document_type'],
+        suggest: {
+          title_suggester: {
+            prefix: cleanPrefix,
+            completion: {
+              field: 'title_suggest',
+              size: limit,
+              skip_duplicates: true,
+              fuzzy: {
+                fuzziness: 1,
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    const tookMs = Number((performance.now() - start).toFixed(2));
+    const options = res.suggest?.title_suggester?.[0]?.options || [];
+    return {
+      engine: 'elasticsearch',
+      prefix: cleanPrefix,
+      took_ms: tookMs,
+      suggestions: options.map((opt) => ({
+        text: opt._source?.title || opt.text,
+        document_id: opt._source?.document_id || '',
+        document_type: opt._source?.document_type || '',
+        score: Number((opt._score || 0).toFixed(2)),
+      })),
+    };
+  }
+}
