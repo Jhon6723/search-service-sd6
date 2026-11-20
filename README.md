@@ -40,7 +40,7 @@ docker compose up -d elasticsearch   # Elasticsearch 8.15.0 single-node
 docker compose up -d                 # motor + API
 ```
 
-Al arrancar, cualquier entrypoint ejecuta ensureIndex (OnModuleInit de SearchModule) y crea el índice paperless_documents_v1 de forma idempotente con los mappings de la PoC: analizador español, completion, dense_vector de 384 dims (ADR-0016) y el bloque permissions del ADR-0015. La sonda GET /v1/health/ready verifica conectividad con el clúster (status rojo o inalcanzable -> 503).
+Al arrancar, cualquier entrypoint intenta ensureIndex (OnModuleInit de SearchModule) y crea el índice paperless_documents_v1 de forma idempotente con los mappings de la PoC: analizador español, completion, dense_vector de 384 dims (ADR-0016) y el bloque permissions del ADR-0015. Si Elasticsearch aún no responde en el boot, el proceso sigue vivo y la sonda GET /v1/health/ready reintenta el provisionamiento en cada llamada: reporta 503 mientras el clúster esté caído o en rojo y crea el índice en cuanto llega.
 
 Las pruebas de integración contra Elasticsearch real son opt-in: con el contenedor arriba, ELASTICSEARCH_NODE=http://localhost:9200 npm test las habilita; sin la variable se omiten.
 
