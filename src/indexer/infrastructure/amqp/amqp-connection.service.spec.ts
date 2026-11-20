@@ -1,0 +1,214 @@
+import type { Channel, ChannelModel } from 'amqplib';
+import * as amqp from 'amqplib';
+import type { RabbitMqConfig } from '../../../shared/config/rabbitmq.config';
+import type { JsonLogger } from '../../../shared/logging/json.logger';
+import {
+  AmqpConnectionService,
+  maskAmqpUrl,
+} from './amqp-connection.service';
+
+jest.mock('amqplib', () => ({ connect: jest.fn() }));
+
+interface ChannelMock {
+  assertExchange: jest.Mock;
+  assertQueue: jest.Mock;
+  bindQueue: jest.Mock;
+  close: jest.Mock;
+  on: jest.Mock;
+}
+
+interface ConnectionMock {
+  createChannel: jest.Mock;
+  close: jest.Mock;
+  on: jest.Mock;
+}
+
+interface LoggerMock {
+  log: jest.Mock;
+  error: jest.Mock;
+  warn: jest.Mock;
+  debug: jest.Mock;
+  verbose: jest.Mock;
+  fatal: jest.Mock;
+}
+
+const connectMock = amqp.connect as unknown as jest.Mock;
+const config: RabbitMqConfig = {
+  url: 'amqp://indexer:supersecret@rabbitmq:5672',
+};
+
+function createChannelMock(): ChannelMock {
+  return {
+    assertExchange: jest.fn().mockResolvedValue({}),
+    assertQueue: jest.fn().mockResolvedValue({}),
+    bindQueue: jest.fn().mockResolvedValue({}),
+    close: jest.fn().mockResolvedValue(undefined),
+    on: jest.fn(),
+  };
+}
+
+function createConnectionMock(channel: ChannelMock): ConnectionMock {
+  return {
+    createChannel: jest.fn().mockResolvedValue(channel),
+    close: jest.fn().mockResolvedValue(undefined),
+    on: jest.fn(),
+  };
+}
+
+function createLoggerMock(): LoggerMock {
+  return {
+    log: jest.fn(),
+    error: jest.fn(),
+    warn: jest.fn(),
+    debug: jest.fn(),
+    verbose: jest.fn(),
+    fatal: jest.fn(),
+  };
+}
+
+function createService(logger: LoggerMock): AmqpConnectionService {
+  return new AmqpConnectionService(
+    config,
+    logger as unknown as JsonLogger,
+  );
+}
+
+function asChannelModel(connection: ConnectionMock): ChannelModel {
+  return connection as unknown as ChannelModel;
+}
+
+describe('AmqpConnectionService', () => {
+  let channel: ChannelMock;
+  let connection: ConnectionMock;
+  let logger: LoggerMock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    channel = createChannelMock();
+    connection = createConnectionMock(channel);
+    logger = createLoggerMock();
+    connectMock.mockResolvedValue(asChannelModel(connection));
+  });
+
+  it('connects, creates the channel, declares the topology and exposes the channel', async () => {
+    const service = createService(logger);
+
+    await service.onModuleInit();
+
+    expect(connectMock).toHaveBeenCalledWith(config.url, {
+      timeout: 5000,
+    });
+    expect(connection.createChannel).toHaveBeenCalledTimes(1);
+    expect(channel.assertExchange).toHaveBeenCalledWith(
+      'ocr.events',
+      'topic',
+      { durable: true },
+    );
+    expect(channel.assertQueue).toHaveBeenCalledWith('search.indexing', {
+      durable: true,
+      arguments: {
+        'x-queue-type': 'quorum',
+        'x-dead-letter-exchange': 'search.indexing.dlx',
+        'x-dead-letter-routing-key': 'search.indexing.failed',
+      },
+    });
+    expect(channel.bindQueue).toHaveBeenCalledWith(
+      'search.indexing',
+      'ocr.events',
+      'ocr.completed.v1',
+    );
+    expect(service.getChannel()).toBe(channel as unknown as Channel);
+  });
+
+  it('masks credentials when logging the broker url', async () => {
+    const service = createService(logger);
+
+    await service.onModuleInit();
+
+    const logged = logger.log.mock.calls.flat().join(' ');
+
+    expect(logged).toContain('amqp://***:***@rabbitmq:5672');
+    expect(logged).not.toContain('supersecret');
+    expect(logged).not.toContain(config.url);
+  });
+
+  it('fails closed with a clear error when the broker is unavailable', async () => {
+    connectMock.mockRejectedValue(new Error('ECONNREFUSED 127.0.0.1:5672'));
+    const service = createService(logger);
+
+    await expect(service.onModuleInit()).rejects.toThrow(
+      'RabbitMQ connection failed for amqp://***:***@rabbitmq:5672: ECONNREFUSED 127.0.0.1:5672',
+    );
+
+    expect(() => service.getChannel()).toThrow(
+      'RabbitMQ channel is not initialized',
+    );
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain(
+      'supersecret',
+    );
+  });
+
+  it('closes the connection if topology declaration fails', async () => {
+    channel.assertQueue.mockRejectedValueOnce(
+      new Error('PRECONDITION_FAILED - inequivalent arg'),
+    );
+    const service = createService(logger);
+
+    await expect(service.onModuleInit()).rejects.toThrow(
+      'RabbitMQ initialization failed',
+    );
+
+    expect(connection.close).toHaveBeenCalledTimes(1);
+    expect(() => service.getChannel()).toThrow(
+      'RabbitMQ channel is not initialized',
+    );
+  });
+
+  it('closes the channel before the connection and is idempotent on destroy', async () => {
+    const service = createService(logger);
+    await service.onModuleInit();
+
+    await service.onModuleDestroy();
+
+    expect(channel.close).toHaveBeenCalledTimes(1);
+    expect(connection.close).toHaveBeenCalledTimes(1);
+    expect(channel.close.mock.invocationCallOrder[0]).toBeLessThan(
+      connection.close.mock.invocationCallOrder[0],
+    );
+    expect(() => service.getChannel()).toThrow(
+      'RabbitMQ channel is not initialized',
+    );
+
+    await service.onModuleDestroy();
+
+    expect(channel.close).toHaveBeenCalledTimes(1);
+    expect(connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open a second connection when initialized twice', async () => {
+    const service = createService(logger);
+
+    await service.onModuleInit();
+    await service.onModuleInit();
+
+    expect(connectMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('maskAmqpUrl', () => {
+  it('masks username and password', () => {
+    expect(
+      maskAmqpUrl('amqp://user:password@rabbitmq:5672/vhost'),
+    ).toBe('amqp://***:***@rabbitmq:5672/vhost');
+  });
+
+  it('keeps urls without credentials untouched', () => {
+    expect(maskAmqpUrl('amqp://rabbitmq:5672')).toBe(
+      'amqp://rabbitmq:5672',
+    );
+  });
+
+  it('does not leak the raw value when the url is invalid', () => {
+    expect(maskAmqpUrl('not-a-valid-url')).toBe('<invalid-amqp-url>');
+  });
+});
