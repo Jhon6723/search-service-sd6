@@ -1,22 +1,27 @@
 import { EmbeddingProvider } from '../../domain/ports/embedding-provider.port';
+import { SearchIndexStore } from '../../domain/ports/search-index-store.port';
 import {
-  OcrCompletedEvent,
+  SearchDocumentRecord,
   SearchHitItem,
   SearchMode,
   SearchQueryParams,
   SearchResponseDto,
   SuggestResponseDto,
 } from '../../domain/types/search.types';
-import { mapEventToSearchDocument } from '../../domain/mappers/search-document.mapper';
-import { SYNTHETIC_EMBEDDING_DIMS } from '../embedding/synthetic-embedding.provider';
 
 /**
- * Semilla del adaptador de Elasticsearch portada desde la PoC
- * (ocr-service/pocs/search-poc/src/elastic.adapter.ts). En
- * search-service#2 se conecta detras del puerto de dominio
- * SearchIndexStore y del readiness del servicio.
+ * Dimension del campo embedding segun ADR-0016 (multilingual-e5-small,
+ * 384 dims). El proveedor real se cablea en search-service#6; crear el
+ * indice ya con 384 evita reindexar cuando llegue.
  */
-export class ElasticsearchSearchAdapter {
+export const EMBEDDING_DIMS = 384;
+
+/**
+ * Adaptador Elasticsearch detras del puerto SearchIndexStore, portado
+ * desde la PoC (ocr-service/pocs/search-poc/src/elastic.adapter.ts) con
+ * el bloque permissions del ADR-0015.
+ */
+export class ElasticsearchSearchAdapter implements SearchIndexStore {
   constructor(
     private readonly baseUrl: string,
     private readonly indexName: string,
@@ -43,10 +48,18 @@ export class ElasticsearchSearchAdapter {
     return (await res.json()) as T;
   }
 
+  /**
+   * Sonda de readiness: el cluster debe responder y no estar en rojo
+   * (amarillo es aceptable en despliegue single-node).
+   */
   async ping(): Promise<void> {
     const res = await fetch(`${this.baseUrl}/_cluster/health`);
     if (!res.ok) {
       throw new Error(`Elasticsearch cluster health HTTP ${res.status}`);
+    }
+    const health = (await res.json()) as { status?: string };
+    if (health.status === 'red') {
+      throw new Error('Elasticsearch cluster status is red');
     }
   }
 
@@ -103,13 +116,14 @@ export class ElasticsearchSearchAdapter {
             indexed_at: { type: 'date' },
             permissions: {
               properties: {
-                users: { type: 'keyword' },
-                groups: { type: 'keyword' },
+                owner_user_id: { type: 'keyword' },
+                viewer_user_ids: { type: 'keyword' },
+                viewer_group_ids: { type: 'keyword' },
               },
             },
             embedding: {
               type: 'dense_vector',
-              dims: SYNTHETIC_EMBEDDING_DIMS,
+              dims: EMBEDDING_DIMS,
               index: true,
               similarity: 'cosine',
             },
@@ -119,21 +133,28 @@ export class ElasticsearchSearchAdapter {
     });
   }
 
-  async indexEventIdempotent(
-    event: OcrCompletedEvent,
+  /**
+   * Upsert por document_id: reindexar el mismo documento reemplaza la
+   * version previa (last write wins), idempotente ante eventos repetidos.
+   */
+  async upsert(
+    document: SearchDocumentRecord,
     refresh = false,
   ): Promise<void> {
-    const doc = mapEventToSearchDocument(event, this.embeddingProvider);
+    const suggestInput = [
+      document.title || document.document_id,
+      `${document.document_type} ${document.correspondent}`.trim(),
+    ].filter((value) => value.length > 0);
     const body = {
-      ...doc,
+      ...document,
       title_suggest: {
-        input: [doc.title, `${doc.document_type} ${doc.correspondent}`],
-        weight: Math.max(1, 20 - (doc.page_count % 10)),
+        input: suggestInput,
+        weight: Math.max(1, 20 - (document.page_count % 10)),
       },
     };
     const qs = refresh ? '?refresh=true' : '';
     await this.request(
-      `/${this.indexName}/_doc/${encodeURIComponent(doc.document_id)}${qs}`,
+      `/${this.indexName}/_doc/${encodeURIComponent(document.document_id)}${qs}`,
       {
         method: 'PUT',
         body: JSON.stringify(body),
