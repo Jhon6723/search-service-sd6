@@ -1,6 +1,12 @@
 import { Module } from '@nestjs/common';
+import { PROCESSED_EVENT_STORE } from '../search/application/ports/processed-event-store.port';
 import { ProcessOcrCompletedUseCase } from '../search/application/use-cases/process-ocr-completed.use-case';
+import {
+  ElasticsearchProcessedEventStore,
+  processedEventsIndexName,
+} from '../search/infrastructure/elasticsearch/elasticsearch-processed-event.store';
 import { SearchModule } from '../search/search.module';
+import { loadSearchConfig } from '../shared/config/search.config';
 import {
   RABBITMQ_CONFIG,
   RabbitMqConfig,
@@ -30,6 +36,16 @@ import { AmqpConsumerService } from './infrastructure/amqp/amqp-consumer.service
           new JsonLogger('search-indexer-amqp'),
         ),
       inject: [RABBITMQ_CONFIG],
+    },
+    {
+      provide: PROCESSED_EVENT_STORE,
+      useFactory: () => {
+        const config = loadSearchConfig();
+        return new ElasticsearchProcessedEventStore(
+          config.elasticsearchNode,
+          processedEventsIndexName(config.indexName),
+        );
+      },
     },
     ProcessOcrCompletedUseCase,
     {

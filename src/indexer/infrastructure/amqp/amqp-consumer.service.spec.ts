@@ -1,6 +1,5 @@
 import type { ConsumeMessage } from 'amqplib';
 import type { ProcessOcrCompletedUseCase } from '../../../search/application/use-cases/process-ocr-completed.use-case';
-import { OcrCompletedProcessingDeferredError } from '../../../search/application/use-cases/process-ocr-completed.use-case';
 import type { JsonLogger } from '../../../shared/logging/json.logger';
 import type { AmqpConnectionService } from './amqp-connection.service';
 import {
@@ -145,11 +144,11 @@ describe('AmqpConsumerService', () => {
     channel = createChannelMock();
     connectionService = createConnectionServiceMock(channel);
     processor = {
-      execute: jest
-        .fn()
-        .mockRejectedValue(
-          new OcrCompletedProcessingDeferredError('not implemented'),
-        ),
+      execute: jest.fn().mockResolvedValue({
+        status: 'indexed',
+        documentId: 'doc-42',
+        eventId: 'evt-1',
+      }),
     };
     logger = createLoggerMock();
     consumer = new AmqpConsumerService(
@@ -260,25 +259,15 @@ describe('AmqpConsumerService', () => {
     ).toBe(true);
   });
 
-  it('does not acknowledge a valid message when processing is deferred', async () => {
-    const message = createMessage();
-
-    await deliver(message);
-
-    expect(processor.execute).toHaveBeenCalledWith(validBody, {
-      messageId: 'msg-1',
-    });
-    expect(channel.ack).not.toHaveBeenCalled();
-    expect(channel.nack).not.toHaveBeenCalled();
-  });
-
   it('acknowledges only after the processing use case succeeds', async () => {
-    processor.execute.mockResolvedValue(undefined);
     const message = createMessage();
 
     await deliver(message);
 
     expect(processor.execute).toHaveBeenCalledTimes(1);
+    expect(processor.execute).toHaveBeenCalledWith(validBody, {
+      messageId: 'msg-1',
+    });
     expect(channel.ack).toHaveBeenCalledWith(message);
   });
 

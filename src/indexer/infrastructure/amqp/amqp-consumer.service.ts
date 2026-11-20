@@ -4,10 +4,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import type * as amqp from 'amqplib';
-import {
-  OcrCompletedProcessingDeferredError,
-  ProcessOcrCompletedUseCase,
-} from '../../../search/application/use-cases/process-ocr-completed.use-case';
+import { ProcessOcrCompletedUseCase } from '../../../search/application/use-cases/process-ocr-completed.use-case';
 import { JsonLogger } from '../../../shared/logging/json.logger';
 import { AmqpConnectionService } from './amqp-connection.service';
 import { AMQP_TOPOLOGY } from './amqp.topology';
@@ -121,23 +118,15 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      await this.processOcrCompleted.execute(parsed.event, {
+      const result = await this.processOcrCompleted.execute(parsed.event, {
         messageId: parsed.messageId,
       });
       this.acknowledge(message);
       this.logger.log(
-        `OcrCompleted message ${parsed.messageId} processed and acknowledged`,
+        `OcrCompleted message ${parsed.messageId} ${result.status}; acknowledged`,
         'AmqpConsumerService',
       );
     } catch (error) {
-      if (error instanceof OcrCompletedProcessingDeferredError) {
-        this.logger.warn(
-          `OcrCompleted message ${parsed.messageId} is valid but processing is deferred; leaving it unacknowledged`,
-          'AmqpConsumerService',
-        );
-        return;
-      }
-
       this.logger.error(
         `Unexpected error processing OcrCompleted message ${parsed.messageId}; leaving it unacknowledged: ${this.describeError(error)}`,
         'AmqpConsumerService',
