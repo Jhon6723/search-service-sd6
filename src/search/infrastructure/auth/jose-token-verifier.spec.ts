@@ -21,6 +21,7 @@ function buildConfig(overrides: Partial<SearchConfig> = {}): SearchConfig {
     jwksUri: undefined,
     jwksCooldownMs: 0,
     jwksCacheMaxAgeMs: 0,
+    defaultVisibility: 'restricted',
     ...overrides,
   };
 }
