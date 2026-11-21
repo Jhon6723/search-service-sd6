@@ -1,9 +1,11 @@
 import { requireEnv, validatePort } from './env.validation';
 
 export const SEARCH_CONFIG = Symbol('SEARCH_CONFIG');
-export const DEFAULT_INDEX_NAME = 'paperless_documents_v1';
+export const DEFAULT_INDEX_NAME = 'paperless_documents_v2';
 export const DEFAULT_JWKS_COOLDOWN_MS = 30_000;
 export const DEFAULT_JWKS_CACHE_MAX_AGE_MS = 600_000;
+export const DEFAULT_SEARCH_DEFAULT_VISIBILITY: 'restricted' | 'open' = 'restricted';
+export const MAX_GROUPS_PER_QUERY = 50;
 
 export interface SearchConfig {
   elasticsearchNode: string;
@@ -15,6 +17,7 @@ export interface SearchConfig {
   jwksJson?: string;
   jwksCooldownMs: number;
   jwksCacheMaxAgeMs: number;
+  defaultVisibility: 'restricted' | 'open';
 }
 
 function readPositiveInt(
@@ -58,6 +61,22 @@ function readJwksUri(value: string | undefined): string | undefined {
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('JWKS_URI must use the http or https scheme');
+  }
+
+  return trimmed;
+}
+
+function readDefaultVisibility(value: string | undefined): 'restricted' | 'open' {
+  const trimmed = value?.trim();
+
+  if (trimmed === undefined || trimmed.length === 0) {
+    return DEFAULT_SEARCH_DEFAULT_VISIBILITY;
+  }
+
+  if (trimmed !== 'restricted' && trimmed !== 'open') {
+    throw new Error(
+      `SEARCH_DEFAULT_VISIBILITY must be 'restricted' or 'open', got '${trimmed}'`,
+    );
   }
 
   return trimmed;
@@ -134,5 +153,6 @@ export function loadSearchConfig(
       env.JWKS_CACHE_MAX_AGE_MS,
       DEFAULT_JWKS_CACHE_MAX_AGE_MS,
     ),
+    defaultVisibility: readDefaultVisibility(env.SEARCH_DEFAULT_VISIBILITY),
   };
 }

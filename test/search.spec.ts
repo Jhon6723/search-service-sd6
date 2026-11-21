@@ -7,6 +7,7 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { SEARCH_QUERY_STORE } from '../src/search/domain/ports/search-query-store.port';
+import { SearchAccessContext } from '../src/search/domain/ports/search-query-store.port';
 import { TOKEN_VERIFIER } from '../src/search/domain/ports/token-verifier.port';
 import { AuthUnavailableError } from '../src/search/domain/errors/auth.errors';
 import {
@@ -28,9 +29,7 @@ const queryStoreMock = {
 
 const verifierMock = {
   verify: jest.fn(),
-};
-
-const searchResponse: SearchResponseDto = {
+};const searchResponse: SearchResponseDto = {
   engine: 'elasticsearch',
   mode: 'fulltext',
   query: 'contrato',
@@ -100,13 +99,16 @@ describe('Search API', () => {
     queryStoreMock.suggest.mockResolvedValue(suggestResponse);
     verifierMock.verify.mockResolvedValue({
       sub: 'user-1',
+      userId: 7,
       clientId: 'search-api',
       scopes: ['search'],
-      groups: [],
+      groups: ['3', '5'],
       realmRoles: [],
       claims: {},
     });
   });
+
+  const access: SearchAccessContext = { userId: 7, groups: ['3', '5'] };
 
   afterAll(async () => {
     await app.close();
@@ -152,7 +154,7 @@ describe('Search API', () => {
         date_to: dateTo,
         page: 2,
         page_size: 5,
-      });
+      }, access);
     });
 
     it('applies the OpenAPI pagination defaults', async () => {
@@ -167,7 +169,7 @@ describe('Search API', () => {
         mode: 'fulltext',
         page: 1,
         page_size: 10,
-      });
+      }, access);
     });
 
     it.each([
@@ -320,7 +322,7 @@ describe('Search API', () => {
         .expect(200);
 
       expect(response.body).toEqual(suggestResponse);
-      expect(queryStoreMock.suggest).toHaveBeenCalledWith('Poliza', 3);
+      expect(queryStoreMock.suggest).toHaveBeenCalledWith('Poliza', 3, access);
     });
 
     it('applies the OpenAPI limit default', async () => {
@@ -330,7 +332,7 @@ describe('Search API', () => {
         .query({ prefix: 'Po' })
         .expect(200);
 
-      expect(queryStoreMock.suggest).toHaveBeenCalledWith('Po', 5);
+      expect(queryStoreMock.suggest).toHaveBeenCalledWith('Po', 5, access);
     });
 
     it.each([

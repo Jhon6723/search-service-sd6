@@ -163,4 +163,154 @@ describe('ElasticsearchSearchAdapter', () => {
       await expect(adapter.ping()).rejects.toThrow('503');
     });
   });
+
+  describe('ensureIndex with ADR-0015 suggest contexts', () => {
+    it('maps title_suggest as completion with an access category context', async () => {
+      fetchMock
+        .mockResolvedValueOnce(new Response(null, { status: 404 }))
+        .mockResolvedValueOnce(jsonResponse({ acknowledged: true }));
+
+      await adapter.ensureIndex();
+
+      const [, createInit] = fetchMock.mock.calls[1] as [
+        string,
+        RequestInit,
+      ];
+      const body = JSON.parse(createInit.body as string);
+      const suggest = body.mappings.properties.title_suggest;
+
+      expect(suggest.type).toBe('completion');
+      expect(suggest.contexts).toEqual([
+        { name: 'access', type: 'category' },
+      ]);
+    });
+  });
+
+  describe('upsert with permission contexts', () => {
+    it('writes user:, group: and unscoped values into title_suggest.contexts.access', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ result: 'updated' }));
+
+      await adapter.upsert(document);
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+
+      expect(body.title_suggest.contexts.access).toEqual([
+        'user:7',
+        'user:7',
+        'user:12',
+        'group:3',
+      ]);
+    });
+
+    it('writes unscoped when the document has no permissions', async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ result: 'created' }));
+
+      await adapter.upsert({ ...document, permissions: undefined });
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+
+      expect(body.title_suggest.contexts.access).toEqual(['unscoped']);
+    });
+  });
+
+  describe('search with permission filter', () => {
+    const access = { userId: 7, groups: ['3', '5'] };
+
+    it('includes the permission filter in the ES body for one identity', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          hits: { total: { value: 0 }, hits: [] },
+        }),
+      );
+
+      await adapter.search({ q: 'contrato' }, access);
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+
+      expect(body.query.bool.filter).toContainEqual({
+        bool: {
+          should: [
+            { term: { 'permissions.owner_user_id': '7' } },
+            { term: { 'permissions.viewer_user_ids': '7' } },
+            { term: { 'permissions.viewer_group_ids': '3' } },
+            { term: { 'permissions.viewer_group_ids': '5' } },
+          ],
+          minimum_should_match: 1,
+        },
+      });
+    });
+
+    it('denies every document when restricted and there is no identity', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          hits: { total: { value: 0 }, hits: [] },
+        }),
+      );
+
+      const restrictedAdapter = new ElasticsearchSearchAdapter(
+        'http://es.test:9200',
+        'paperless_documents_v2',
+        undefined,
+        'restricted',
+      );
+
+      await restrictedAdapter.search({ q: 'contrato' });
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+
+      expect(body.query.bool.filter).toContainEqual({
+        bool: { must_not: [{ match_all: {} }] },
+      });
+    });
+
+    it('produces a different filter for a different identity', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          hits: { total: { value: 0 }, hits: [] },
+        }),
+      );
+
+      await adapter.search({ q: 'contrato' }, { userId: 99, groups: [] });
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+
+      expect(body.query.bool.filter).toContainEqual({
+        bool: {
+          should: [
+            { term: { 'permissions.owner_user_id': '99' } },
+            { term: { 'permissions.viewer_user_ids': '99' } },
+          ],
+          minimum_should_match: 1,
+        },
+      });
+    });
+  });
+
+  describe('suggest with access contexts', () => {
+    it('sends the derived access contexts to Elasticsearch', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ suggest: { title_suggester: [{ options: [] }] } }),
+      );
+
+      await adapter.suggest('Poliza', 5, { userId: 7, groups: ['3'] });
+
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const body = JSON.parse(init.body as string);
+
+      expect(
+        body.suggest.title_suggester.completion.contexts.access,
+      ).toEqual(['user:7', 'group:3']);
+    });
+
+    it('does not call Elasticsearch when restricted and there are no contexts', async () => {
+      await adapter.suggest('Poliza', 5);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
 });

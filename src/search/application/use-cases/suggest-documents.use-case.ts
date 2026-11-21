@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   SEARCH_QUERY_STORE,
+  SearchAccessContext,
   SearchQueryStore,
 } from '../../domain/ports/search-query-store.port';
 import { SuggestResponseDto } from '../../domain/types/search.types';
@@ -12,7 +13,11 @@ export class SuggestDocumentsUseCase {
     private readonly queryStore: SearchQueryStore,
   ) {}
 
-  execute(prefix: string, limit?: number): Promise<SuggestResponseDto> {
-    return this.queryStore.suggest(prefix, limit);
+  execute(
+    prefix: string,
+    limit?: number,
+    access?: SearchAccessContext,
+  ): Promise<SuggestResponseDto> {
+    return this.queryStore.suggest(prefix, limit, access);
   }
 }

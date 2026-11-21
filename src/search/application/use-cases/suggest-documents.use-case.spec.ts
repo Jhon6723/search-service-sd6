@@ -18,6 +18,6 @@ describe('SuggestDocumentsUseCase', () => {
     const useCase = new SuggestDocumentsUseCase(store);
 
     await expect(useCase.execute('Poliza', 3)).resolves.toBe(response);
-    expect(store.suggest).toHaveBeenCalledWith('Poliza', 3);
+    expect(store.suggest).toHaveBeenCalledWith('Poliza', 3, undefined);
   });
 });

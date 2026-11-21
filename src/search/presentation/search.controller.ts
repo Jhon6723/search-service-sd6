@@ -8,7 +8,7 @@ import {
   UseFilters,
   UseGuards,
 } from '@nestjs/common';
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { runWithLogContext } from '../../shared/logging/log-context';
 import { SearchDocumentsUseCase } from '../application/use-cases/search-documents.use-case';
 import { SuggestDocumentsUseCase } from '../application/use-cases/suggest-documents.use-case';
@@ -18,7 +18,11 @@ import {
 } from '../domain/types/search.types';
 import { resolveRequestCorrelationId } from './correlation';
 import { SearchExceptionFilter } from './search-exception.filter';
-import { SearchJwtGuard } from './search-jwt.guard';
+import {
+  SearchAuthenticatedRequest,
+  SearchJwtGuard,
+} from './search-jwt.guard';
+import { SearchAccessContext } from '../domain/ports/search-query-store.port';
 import {
   parseSearchQuery,
   parseSuggestQuery,
@@ -36,7 +40,7 @@ export class SearchController {
   @Get('search')
   search(
     @Query() query: Record<string, unknown>,
-    @Req() request: Request,
+    @Req() request: SearchAuthenticatedRequest,
     @Res({ passthrough: true }) response: Response,
   ): Promise<SearchResponseDto> {
     const correlationId = resolveRequestCorrelationId(request);
@@ -59,14 +63,19 @@ export class SearchController {
         });
       }
 
-      return this.searchDocuments.execute(parsed.params);
+      const access: SearchAccessContext = {
+        userId: request.authIdentity?.userId,
+        groups: request.authIdentity?.groups ?? [],
+      };
+
+      return this.searchDocuments.execute(parsed.params, access);
     });
   }
 
   @Get('suggest')
   suggest(
     @Query() query: Record<string, unknown>,
-    @Req() request: Request,
+    @Req() request: SearchAuthenticatedRequest,
     @Res({ passthrough: true }) response: Response,
   ): Promise<SuggestResponseDto> {
     const correlationId = resolveRequestCorrelationId(request);
@@ -82,7 +91,16 @@ export class SearchController {
         });
       }
 
-      return this.suggestDocuments.execute(parsed.prefix, parsed.limit);
+      const access: SearchAccessContext = {
+        userId: request.authIdentity?.userId,
+        groups: request.authIdentity?.groups ?? [],
+      };
+
+      return this.suggestDocuments.execute(
+        parsed.prefix,
+        parsed.limit,
+        access,
+      );
     });
   }
 }

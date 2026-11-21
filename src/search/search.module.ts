@@ -29,6 +29,7 @@ import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elast
           config.elasticsearchNode,
           config.indexName,
           embeddingProvider,
+          config.defaultVisibility,
         ),
       inject: [SEARCH_CONFIG, { token: EMBEDDING_PROVIDER, optional: true }],
     },

@@ -31,6 +31,6 @@ describe('SearchDocumentsUseCase', () => {
     };
 
     await expect(useCase.execute(params)).resolves.toBe(response);
-    expect(store.search).toHaveBeenCalledWith(params);
+    expect(store.search).toHaveBeenCalledWith(params, undefined);
   });
 });

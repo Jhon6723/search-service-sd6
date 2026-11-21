@@ -26,6 +26,7 @@ describe('loadSearchConfig', () => {
       jwksJson: undefined,
       jwksCooldownMs: DEFAULT_JWKS_COOLDOWN_MS,
       jwksCacheMaxAgeMs: DEFAULT_JWKS_CACHE_MAX_AGE_MS,
+      defaultVisibility: 'restricted',
     });
   });
 

@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   SEARCH_QUERY_STORE,
+  SearchAccessContext,
   SearchQueryStore,
 } from '../../domain/ports/search-query-store.port';
 import {
@@ -15,7 +16,10 @@ export class SearchDocumentsUseCase {
     private readonly queryStore: SearchQueryStore,
   ) {}
 
-  execute(params: SearchQueryParams): Promise<SearchResponseDto> {
-    return this.queryStore.search(params);
+  execute(
+    params: SearchQueryParams,
+    access?: SearchAccessContext,
+  ): Promise<SearchResponseDto> {
+    return this.queryStore.search(params, access);
   }
 }

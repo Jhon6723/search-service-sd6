@@ -2,6 +2,12 @@ import { EmbeddingProvider } from '../../domain/ports/embedding-provider.port';
 import { SearchIndexStore } from '../../domain/ports/search-index-store.port';
 import { ElasticsearchRequestError } from './elasticsearch.error';
 import { SearchQueryStore } from '../../domain/ports/search-query-store.port';
+import { SearchAccessContext } from '../../domain/ports/search-query-store.port';
+import {
+  buildPermissionFilter,
+  buildSuggestContexts,
+  MAX_SUGGEST_GROUPS,
+} from '../../domain/services/permission-filter';
 import {
   SearchDocumentRecord,
   SearchHitItem,
@@ -29,6 +35,7 @@ export class ElasticsearchSearchAdapter
     private readonly baseUrl: string,
     private readonly indexName: string,
     private readonly embeddingProvider?: EmbeddingProvider,
+    private readonly defaultVisibility: 'restricted' | 'open' = 'restricted',
   ) {}
 
   private async request<T = unknown>(
@@ -114,6 +121,12 @@ export class ElasticsearchSearchAdapter
             title_suggest: {
               type: 'completion',
               analyzer: 'simple',
+              contexts: [
+                {
+                  name: 'access',
+                  type: 'category',
+                },
+              ],
             },
             content: {
               type: 'text',
@@ -158,11 +171,29 @@ export class ElasticsearchSearchAdapter
       document.title || document.document_id,
       `${document.document_type} ${document.correspondent}`.trim(),
     ].filter((value) => value.length > 0);
+
+    const accessValues: string[] = [];
+    if (document.permissions?.owner_user_id !== undefined) {
+      accessValues.push(`user:${document.permissions.owner_user_id}`);
+    }
+    for (const viewerId of document.permissions?.viewer_user_ids ?? []) {
+      accessValues.push(`user:${viewerId}`);
+    }
+    for (const groupId of document.permissions?.viewer_group_ids ?? []) {
+      accessValues.push(`group:${groupId}`);
+    }
+    if (accessValues.length === 0) {
+      accessValues.push('unscoped');
+    }
+
     const body = {
       ...document,
       title_suggest: {
         input: suggestInput,
         weight: Math.max(1, 20 - (document.page_count % 10)),
+        contexts: {
+          access: accessValues,
+        },
       },
     };
     const qs = refresh ? '?refresh=true' : '';
@@ -182,7 +213,10 @@ export class ElasticsearchSearchAdapter
     return res.count;
   }
 
-  async search(params: SearchQueryParams): Promise<SearchResponseDto> {
+  async search(
+    params: SearchQueryParams,
+    access?: SearchAccessContext,
+  ): Promise<SearchResponseDto> {
     const start = performance.now();
     const q = (params.q || '').trim();
     const mode: SearchMode = params.mode || 'fulltext';
@@ -206,6 +240,13 @@ export class ElasticsearchSearchAdapter
       if (params.date_to) range.lte = params.date_to;
       filterClauses.push({ range: { created_at: range } });
     }
+
+    filterClauses.push(
+      buildPermissionFilter({
+        access,
+        defaultVisibility: this.defaultVisibility,
+      }),
+    );
 
     const esBody: Record<string, unknown> = {
       from,
@@ -322,9 +363,29 @@ export class ElasticsearchSearchAdapter
     };
   }
 
-  async suggest(prefix: string, limit = 5): Promise<SuggestResponseDto> {
+  async suggest(
+    prefix: string,
+    limit = 5,
+    access?: SearchAccessContext,
+  ): Promise<SuggestResponseDto> {
     const start = performance.now();
     const cleanPrefix = prefix.trim();
+
+    const suggestContexts = buildSuggestContexts(
+      access,
+      this.defaultVisibility,
+      MAX_SUGGEST_GROUPS,
+    );
+
+    if (suggestContexts.length === 0 && this.defaultVisibility === 'restricted') {
+      return {
+        engine: 'elasticsearch',
+        prefix: cleanPrefix,
+        took_ms: 0,
+        suggestions: [],
+      };
+    }
+
     const res = await this.request<{
       suggest?: {
         title_suggester?: Array<{
@@ -349,6 +410,9 @@ export class ElasticsearchSearchAdapter
               skip_duplicates: true,
               fuzzy: {
                 fuzziness: 1,
+              },
+              contexts: {
+                access: suggestContexts,
               },
             },
           },
