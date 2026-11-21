@@ -50,13 +50,40 @@ interface MessageOptions {
   schemaVersion?: number;
   routingKey?: string;
   attempt?: number | string;
+  timestamp?: number;
   extraHeaders?: Record<string, unknown>;
 }
 
+const eventTimestamp = Date.parse('2026-11-20T00:00:00Z');
+
 const validBody = {
-  event_id: 'evt-1',
+  job_id: 'job-1',
+  artifact_ref: 'inbox/doc-42.pdf',
+  result_ref: 'outputs/job-1/archive.pdf',
+  external_reference: 'doc-42',
+  correlation_id: 'corr-1',
+  options: {},
+  text: 'texto extraido',
+  page_count: 2,
+  language: 'spa',
+  created_at: '2026-11-19T00:00:00Z',
+  metadata: {
+    title: 'Factura EPM',
+    correspondent: 'EPM',
+    document_type: 'factura',
+    tags: ['hogar'],
+    permissions: {
+      owner_user_id: 7,
+      viewer_user_ids: [7, 12],
+      viewer_group_ids: [3],
+    },
+  },
+};
+
+const expectedEvent = {
+  event_id: 'msg-1',
   event_type: 'OcrCompleted',
-  occurred_at: '2026-11-20T00:00:00Z',
+  occurred_at: new Date(eventTimestamp).toISOString(),
   correlation_id: 'corr-1',
   payload: {
     job_id: 'job-1',
@@ -66,17 +93,7 @@ const validBody = {
     page_count: 2,
     result_ref: 'outputs/job-1/archive.pdf',
     created_at: '2026-11-19T00:00:00Z',
-    metadata: {
-      title: 'Factura EPM',
-      correspondent: 'EPM',
-      document_type: 'factura',
-      tags: ['hogar'],
-      permissions: {
-        owner_user_id: 7,
-        viewer_user_ids: [7, 12],
-        viewer_group_ids: [3],
-      },
-    },
+    metadata: validBody.metadata,
   },
 };
 
@@ -139,6 +156,7 @@ function createMessage(options: MessageOptions = {}): ConsumeMessage {
       messageId: options.messageId ?? 'msg-1',
       type: options.type ?? 'OcrCompleted',
       correlationId: 'corr-1',
+      timestamp: options.timestamp ?? eventTimestamp,
       headers,
     },
   } as unknown as ConsumeMessage;
@@ -206,11 +224,85 @@ describe('AmqpConsumerService', () => {
 
     await deliver(message);
 
-    expect(processor.execute).toHaveBeenCalledWith(validBody, {
+    expect(processor.execute).toHaveBeenCalledWith(expectedEvent, {
       messageId: 'msg-1',
     });
     expect(channel.ack).toHaveBeenCalledWith(message);
     expect(retryPublisher.publishRetry).not.toHaveBeenCalled();
+  });
+
+  it('derives event_id from the AMQP messageId', async () => {
+    const message = createMessage({ messageId: 'msg-42' });
+
+    await deliver(message);
+
+    expect(processor.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ event_id: 'msg-42' }),
+      { messageId: 'msg-42' },
+    );
+  });
+
+  it('uses the AMQP timestamp as occurred_at', async () => {
+    const timestamp = Date.parse('2026-11-18T12:34:56Z');
+    const message = createMessage({ timestamp });
+
+    await deliver(message);
+
+    expect(processor.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        occurred_at: new Date(timestamp).toISOString(),
+      }),
+      { messageId: 'msg-1' },
+    );
+  });
+
+  it('falls back to the reception time when the AMQP timestamp is absent', async () => {
+    const before = Date.now();
+    const message = createMessage();
+    delete (message.properties as { timestamp?: number }).timestamp;
+
+    await deliver(message);
+
+    const event = processor.execute.mock.calls[0][0] as {
+      occurred_at: string;
+    };
+    const occurredAt = Date.parse(event.occurred_at);
+
+    expect(occurredAt).toBeGreaterThanOrEqual(before);
+    expect(occurredAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('rejects the legacy five-field flat body as poison', async () => {
+    const message = createMessage({
+      body: {
+        job_id: 'job-1',
+        artifact_ref: 'inbox/doc-42.pdf',
+        options: {},
+        external_reference: 'doc-42',
+        correlation_id: 'corr-1',
+      },
+    });
+
+    await deliver(message);
+
+    expect(channel.nack).toHaveBeenCalledWith(message, false, false);
+    expect(channel.ack).not.toHaveBeenCalled();
+    expect(processor.execute).not.toHaveBeenCalled();
+  });
+
+  it('rejects a flat body without text, result_ref, page_count or language', async () => {
+    const message = createMessage({
+      body: {
+        job_id: 'job-1',
+        external_reference: 'doc-42',
+        correlation_id: 'corr-1',
+      },
+    });
+
+    await deliver(message);
+
+    expect(channel.nack).toHaveBeenCalledWith(message, false, false);
+    expect(processor.execute).not.toHaveBeenCalled();
   });
 
   it('acknowledges a duplicate without retrying', async () => {

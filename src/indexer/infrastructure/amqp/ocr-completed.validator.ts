@@ -49,68 +49,104 @@ export function parseOcrCompletedMessage(
   }
 
   return {
-    event: parseOcrCompletedEvent(parsed),
+    event: parseOcrCompletedEvent(
+      parsed,
+      messageId,
+      message.properties.timestamp,
+    ),
     messageId,
   };
 }
 
-function parseOcrCompletedEvent(value: unknown): OcrCompletedEvent {
-  const event = asObject(value, 'body');
+/**
+ * ADR-0015 define OcrCompleted como un evento plano enriquecido. El
+ * consumidor adapta ese cuerpo a la representacion interna
+ * OcrCompletedEvent sin exponer el envelope: event_id y occurred_at se
+ * derivan de las propiedades AMQP, no del cuerpo. artifact_ref y options
+ * se aceptan por compatibilidad con el productor y se ignoran.
+ */
+function parseOcrCompletedEvent(
+  value: unknown,
+  messageId: string,
+  timestamp: number | undefined,
+): OcrCompletedEvent {
+  const body = asObject(value, 'body');
 
-  requireNonEmptyString(event.event_id, 'event_id');
-
-  if (event.event_type !== OCR_COMPLETED_TYPE) {
-    throw new PoisonMessageError(
-      `event_type must be ${OCR_COMPLETED_TYPE}`,
-    );
-  }
-
-  requireNonEmptyString(event.occurred_at, 'occurred_at');
-  requireNonEmptyString(event.correlation_id, 'correlation_id');
-
-  const payload = asObject(event.payload, 'payload');
-
-  requireNonEmptyString(payload.job_id, 'payload.job_id');
-  requireNonEmptyString(
-    payload.external_reference,
-    'payload.external_reference',
+  const jobId = requireNonEmptyString(body.job_id, 'job_id');
+  const externalReference = requireNonEmptyString(
+    body.external_reference,
+    'external_reference',
+  );
+  const correlationId = requireNonEmptyString(
+    body.correlation_id,
+    'correlation_id',
   );
 
-  if (typeof payload.text !== 'string') {
-    throw new PoisonMessageError('payload.text must be a string');
+  if (typeof body.text !== 'string') {
+    throw new PoisonMessageError('text must be a string');
   }
 
-  requireNonEmptyString(payload.language, 'payload.language');
+  const language = requireNonEmptyString(body.language, 'language');
 
   if (
-    typeof payload.page_count !== 'number' ||
-    !Number.isInteger(payload.page_count) ||
-    payload.page_count < 0
+    typeof body.page_count !== 'number' ||
+    !Number.isInteger(body.page_count) ||
+    body.page_count < 0
   ) {
     throw new PoisonMessageError(
-      'payload.page_count must be a non-negative integer',
+      'page_count must be a non-negative integer',
     );
   }
 
-  requireNonEmptyString(payload.result_ref, 'payload.result_ref');
+  const resultRef = requireNonEmptyString(
+    body.result_ref,
+    'result_ref',
+  );
 
-  if (payload.created_at !== undefined) {
-    requireNonEmptyString(payload.created_at, 'payload.created_at');
+  if (body.created_at !== undefined) {
+    requireNonEmptyString(body.created_at, 'created_at');
   }
 
-  if (payload.metadata !== undefined) {
-    validateMetadata(payload.metadata);
+  if (body.metadata !== undefined) {
+    validateMetadata(body.metadata);
   }
 
-  return value as OcrCompletedEvent;
+  return {
+    event_id: messageId,
+    event_type: OCR_COMPLETED_TYPE,
+    occurred_at: resolveOccurredAt(timestamp),
+    correlation_id: correlationId,
+    payload: {
+      job_id: jobId,
+      external_reference: externalReference,
+      text: body.text,
+      language,
+      page_count: body.page_count,
+      result_ref: resultRef,
+      ...(body.created_at !== undefined
+        ? { created_at: body.created_at as string }
+        : {}),
+      ...(body.metadata !== undefined
+        ? { metadata: body.metadata as OcrCompletedEvent['payload']['metadata'] }
+        : {}),
+    },
+  };
+}
+
+function resolveOccurredAt(timestamp: number | undefined): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+    return new Date().toISOString();
+  }
+
+  return new Date(timestamp).toISOString();
 }
 
 function validateMetadata(value: unknown): void {
-  const metadata = asObject(value, 'payload.metadata');
+  const metadata = asObject(value, 'metadata');
 
-  optionalString(metadata.title, 'payload.metadata.title');
-  optionalString(metadata.correspondent, 'payload.metadata.correspondent');
-  optionalString(metadata.document_type, 'payload.metadata.document_type');
+  optionalString(metadata.title, 'metadata.title');
+  optionalString(metadata.correspondent, 'metadata.correspondent');
+  optionalString(metadata.document_type, 'metadata.document_type');
 
   if (metadata.tags !== undefined) {
     if (
@@ -118,7 +154,7 @@ function validateMetadata(value: unknown): void {
       metadata.tags.some((tag) => typeof tag !== 'string')
     ) {
       throw new PoisonMessageError(
-        'payload.metadata.tags must be an array of strings',
+        'metadata.tags must be an array of strings',
       );
     }
   }
@@ -129,22 +165,22 @@ function validateMetadata(value: unknown): void {
 }
 
 function validatePermissions(value: unknown): void {
-  const permissions = asObject(value, 'payload.metadata.permissions');
+  const permissions = asObject(value, 'metadata.permissions');
 
   if (permissions.owner_user_id !== undefined) {
     requireNonNegativeInteger(
       permissions.owner_user_id,
-      'payload.metadata.permissions.owner_user_id',
+      'metadata.permissions.owner_user_id',
     );
   }
 
   optionalNonNegativeIntegerArray(
     permissions.viewer_user_ids,
-    'payload.metadata.permissions.viewer_user_ids',
+    'metadata.permissions.viewer_user_ids',
   );
   optionalNonNegativeIntegerArray(
     permissions.viewer_group_ids,
-    'payload.metadata.permissions.viewer_group_ids',
+    'metadata.permissions.viewer_group_ids',
   );
 }
 
