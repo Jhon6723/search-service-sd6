@@ -40,8 +40,8 @@ describeIfEs('ElasticsearchProcessedEventStore integration (opt-in)', () => {
   });
 
   it('claims a message only once', async () => {
-    await expect(store.tryClaim('msg-once')).resolves.toBe(true);
-    await expect(store.tryClaim('msg-once')).resolves.toBe(false);
+    await expect(store.tryClaim('msg-once')).resolves.toBe('claimed');
+    await expect(store.tryClaim('msg-once')).resolves.toBe('processing');
   });
 
   it('lets only one simultaneous claim win for the same messageId', async () => {
@@ -50,15 +50,15 @@ describeIfEs('ElasticsearchProcessedEventStore integration (opt-in)', () => {
       store.tryClaim('msg-race'),
     ]);
 
-    expect(results.filter((claimed) => claimed)).toHaveLength(1);
+    expect(results.filter((state) => state === 'claimed')).toHaveLength(1);
   });
 
   it('does not claim a message after markProcessed', async () => {
-    await expect(store.tryClaim('msg-processed')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-processed')).resolves.toBe('claimed');
 
     await store.markProcessed('msg-processed');
 
-    await expect(store.tryClaim('msg-processed')).resolves.toBe(false);
+    await expect(store.tryClaim('msg-processed')).resolves.toBe('processed');
   });
 
   it('reclaims a message whose lease expired', async () => {
@@ -79,7 +79,7 @@ describeIfEs('ElasticsearchProcessedEventStore integration (opt-in)', () => {
 
     expect(write.ok).toBe(true);
 
-    await expect(store.tryClaim(messageId)).resolves.toBe(true);
+    await expect(store.tryClaim(messageId)).resolves.toBe('claimed');
 
     const res = await fetch(documentUrl(messageId));
     const stored = (await res.json()) as {

@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { ClaimInProgressError } from '../errors/claim-in-progress.error';
 import { mapEventToSearchDocument } from '../../domain/mappers/search-document.mapper';
 import {
   SEARCH_INDEX_STORE,
@@ -37,12 +38,18 @@ export class ProcessOcrCompletedUseCase {
   ): Promise<OcrCompletedProcessingResult> {
     const document = mapEventToSearchDocument(event);
 
-    if (!(await this.processedEventStore.tryClaim(context.messageId))) {
+    const claim = await this.processedEventStore.tryClaim(context.messageId);
+
+    if (claim === 'processed') {
       return {
         status: 'duplicate',
         documentId: document.document_id,
         eventId: event.event_id,
       };
+    }
+
+    if (claim === 'processing') {
+      throw new ClaimInProgressError(context.messageId);
     }
 
     await this.indexStore.upsert(document);

@@ -47,7 +47,7 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.tryClaim('msg-1')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-1')).resolves.toBe('claimed');
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
@@ -69,7 +69,7 @@ describe('ElasticsearchProcessedEventStore', () => {
     );
   });
 
-  it('does not claim an already processed message', async () => {
+  it('reports an already processed message as processed', async () => {
     fetchMock
       .mockResolvedValueOnce(response(200))
       .mockResolvedValueOnce(
@@ -85,10 +85,10 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.tryClaim('msg-1')).resolves.toBe(false);
+    await expect(store.tryClaim('msg-1')).resolves.toBe('processed');
   });
 
-  it('does not claim a message with a live processing lease', async () => {
+  it('reports a live processing lease as processing, not as duplicate', async () => {
     fetchMock
       .mockResolvedValueOnce(response(200))
       .mockResolvedValueOnce(
@@ -107,7 +107,7 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.tryClaim('msg-1')).resolves.toBe(false);
+    await expect(store.tryClaim('msg-1')).resolves.toBe('processing');
   });
 
   it('reclaims an expired lease with optimistic concurrency', async () => {
@@ -130,7 +130,7 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.tryClaim('msg-1')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-1')).resolves.toBe('claimed');
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       4,
@@ -139,7 +139,7 @@ describe('ElasticsearchProcessedEventStore', () => {
     );
   });
 
-  it('loses an optimistic race for an expired lease', async () => {
+  it('reports processing when it loses an optimistic race for an expired lease', async () => {
     fetchMock
       .mockResolvedValueOnce(response(200))
       .mockResolvedValueOnce(
@@ -161,7 +161,7 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.tryClaim('msg-1')).resolves.toBe(false);
+    await expect(store.tryClaim('msg-1')).resolves.toBe('processing');
   });
 
   it('marks a claimed message as processed', async () => {
@@ -199,8 +199,8 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     const store = new ElasticsearchProcessedEventStore(baseUrl, indexName);
 
-    await expect(store.tryClaim('msg-1')).resolves.toBe(true);
-    await expect(store.tryClaim('msg-2')).resolves.toBe(true);
+    await expect(store.tryClaim('msg-1')).resolves.toBe('claimed');
+    await expect(store.tryClaim('msg-2')).resolves.toBe('claimed');
 
     const headCalls = fetchMock.mock.calls.filter(
       (call: unknown[]) =>

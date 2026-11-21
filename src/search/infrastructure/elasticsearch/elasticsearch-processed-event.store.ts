@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { ProcessedEventStore } from '../../application/ports/processed-event-store.port';
+import type {
+  ClaimState,
+  ProcessedEventStore,
+} from '../../application/ports/processed-event-store.port';
 import { ElasticsearchRequestError } from './elasticsearch.error';
 
 export const PROCESSED_EVENTS_INDEX_SUFFIX = '_processed_events';
@@ -34,17 +37,18 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
 
   /**
    * Crea el documento de reclamo con op_type=create. Si ya existe:
-   * - processed: otro consumidor ya completo el evento.
-   * - processing con lease vigente: otro consumidor lo esta procesando.
+   * - processed: el evento ya se indexo (duplicado real).
+   * - processing con lease vigente: alguien lo tiene en curso; NO es
+   *   duplicado, el llamador debe reintentar mas tarde.
    * - processing con lease vencido: se reclama con control optimista.
    */
-  async tryClaim(messageId: string): Promise<boolean> {
+  async tryClaim(messageId: string): Promise<ClaimState> {
     await this.ensureIndex();
 
     const created = await this.createClaim(messageId);
 
     if (created.ok) {
-      return true;
+      return 'claimed';
     }
 
     if (created.status !== 409) {
@@ -60,18 +64,18 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
       const retried = await this.createClaim(messageId);
 
       if (retried.ok) {
-        return true;
+        return 'claimed';
       }
 
       if (retried.status === 409) {
-        return false;
+        return 'processing';
       }
 
       throw await this.requestError(retried, 'processed event claim');
     }
 
     if (current._source?.state === 'processed') {
-      return false;
+      return 'processed';
     }
 
     const leaseExpiresAt = Date.parse(
@@ -82,13 +86,13 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
       Number.isFinite(leaseExpiresAt) &&
       leaseExpiresAt > Date.now()
     ) {
-      return false;
+      return 'processing';
     }
 
     const reclaimed = await this.writeClaim(messageId, current);
 
     if (reclaimed.status === 409) {
-      return false;
+      return 'processing';
     }
 
     if (!reclaimed.ok) {
@@ -98,7 +102,7 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
       );
     }
 
-    return true;
+    return 'claimed';
   }
 
   async markProcessed(messageId: string): Promise<void> {

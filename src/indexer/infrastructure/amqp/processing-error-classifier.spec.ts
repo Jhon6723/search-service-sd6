@@ -1,3 +1,4 @@
+import { ClaimInProgressError } from '../../../search/application/errors/claim-in-progress.error';
 import { ElasticsearchRequestError } from '../../../search/infrastructure/elasticsearch/elasticsearch.error';
 import { PoisonMessageError } from './poison-message.error';
 import {
@@ -10,6 +11,12 @@ describe('classifyProcessingError', () => {
     expect(
       classifyProcessingError(new PoisonMessageError('missing field')),
     ).toBe('permanent');
+  });
+
+  it('treats a live claim lease as transient so it is retried, not dropped', () => {
+    expect(
+      classifyProcessingError(new ClaimInProgressError('msg-1')),
+    ).toBe('transient');
   });
 
   it('treats permanent processing errors as permanent', () => {

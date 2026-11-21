@@ -3,7 +3,11 @@ import type {
   OcrCompletedEvent,
   SearchDocumentRecord,
 } from '../../domain/types/search.types';
-import type { ProcessedEventStore } from '../ports/processed-event-store.port';
+import { ClaimInProgressError } from '../errors/claim-in-progress.error';
+import type {
+  ClaimState,
+  ProcessedEventStore,
+} from '../ports/processed-event-store.port';
 import { ProcessOcrCompletedUseCase } from './process-ocr-completed.use-case';
 
 const event: OcrCompletedEvent = {
@@ -37,7 +41,7 @@ interface IndexStoreMock {
 }
 
 interface ProcessedStoreMock {
-  tryClaim: jest.Mock<Promise<boolean>, [string]>;
+  tryClaim: jest.Mock<Promise<ClaimState>, [string]>;
   markProcessed: jest.Mock<Promise<void>, [string]>;
 }
 
@@ -55,7 +59,7 @@ describe('ProcessOcrCompletedUseCase', () => {
       upsert: jest.fn().mockResolvedValue(undefined),
     };
     processedStore = {
-      tryClaim: jest.fn().mockResolvedValue(true),
+      tryClaim: jest.fn().mockResolvedValue('claimed'),
       markProcessed: jest.fn().mockResolvedValue(undefined),
     };
     useCase = new ProcessOcrCompletedUseCase(
@@ -95,7 +99,7 @@ describe('ProcessOcrCompletedUseCase', () => {
   });
 
   it('does not index or mark a message that was already processed', async () => {
-    processedStore.tryClaim.mockResolvedValue(false);
+    processedStore.tryClaim.mockResolvedValue('processed');
 
     const result = await useCase.execute(event, { messageId: 'msg-1' });
 
@@ -109,15 +113,15 @@ describe('ProcessOcrCompletedUseCase', () => {
   });
 
   it('lets only one simultaneous delivery claim and index the message', async () => {
-    let releaseFirst!: (claimed: boolean) => void;
+    let releaseFirst!: (claim: ClaimState) => void;
     processedStore.tryClaim
       .mockImplementationOnce(
         () =>
-          new Promise<boolean>((resolve) => {
+          new Promise<ClaimState>((resolve) => {
             releaseFirst = resolve;
           }),
       )
-      .mockResolvedValueOnce(false);
+      .mockResolvedValueOnce('processed');
 
     const first = useCase.execute(event, { messageId: 'msg-1' });
     const second = useCase.execute(event, { messageId: 'msg-1' });
@@ -126,7 +130,7 @@ describe('ProcessOcrCompletedUseCase', () => {
 
     expect(indexStore.upsert).not.toHaveBeenCalled();
 
-    releaseFirst(true);
+    releaseFirst('claimed');
 
     const [firstResult, secondResult] = await Promise.all([first, second]);
 
@@ -134,6 +138,17 @@ describe('ProcessOcrCompletedUseCase', () => {
     expect(processedStore.markProcessed).toHaveBeenCalledTimes(1);
     expect(firstResult.status).toBe('indexed');
     expect(secondResult.status).toBe('duplicate');
+  });
+
+  it('does not ack as duplicate when the lease is still live (own lease on redelivery)', async () => {
+    processedStore.tryClaim.mockResolvedValue('processing');
+
+    await expect(
+      useCase.execute(event, { messageId: 'msg-1' }),
+    ).rejects.toBeInstanceOf(ClaimInProgressError);
+
+    expect(indexStore.upsert).not.toHaveBeenCalled();
+    expect(processedStore.markProcessed).not.toHaveBeenCalled();
   });
 
   it('does not mark the message when indexing fails', async () => {

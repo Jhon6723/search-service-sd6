@@ -2,6 +2,7 @@ import {
   ElasticsearchRequestError,
   isPermanentElasticsearchStatus,
 } from '../../../search/infrastructure/elasticsearch/elasticsearch.error';
+import { ClaimInProgressError } from '../../../search/application/errors/claim-in-progress.error';
 import { PoisonMessageError } from './poison-message.error';
 
 export type ProcessingErrorKind = 'transient' | 'permanent';
@@ -30,6 +31,10 @@ export function classifyProcessingError(
 
   if (error instanceof PermanentProcessingError) {
     return 'permanent';
+  }
+
+  if (error instanceof ClaimInProgressError) {
+    return 'transient';
   }
 
   if (error instanceof ElasticsearchRequestError) {
