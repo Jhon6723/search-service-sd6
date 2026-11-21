@@ -6,6 +6,7 @@ import {
   Req,
   Res,
   UseFilters,
+  UseGuards,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { runWithLogContext } from '../../shared/logging/log-context';
@@ -17,6 +18,7 @@ import {
 } from '../domain/types/search.types';
 import { resolveRequestCorrelationId } from './correlation';
 import { SearchExceptionFilter } from './search-exception.filter';
+import { SearchJwtGuard } from './search-jwt.guard';
 import {
   parseSearchQuery,
   parseSuggestQuery,
@@ -24,13 +26,13 @@ import {
 
 @Controller('v1')
 @UseFilters(SearchExceptionFilter)
+@UseGuards(SearchJwtGuard)
 export class SearchController {
   constructor(
     private readonly searchDocuments: SearchDocumentsUseCase,
     private readonly suggestDocuments: SuggestDocumentsUseCase,
   ) {}
 
-  // TODO(#4 prompt 2): add the JWT guard and permission filtering.
   @Get('search')
   search(
     @Query() query: Record<string, unknown>,
@@ -61,7 +63,6 @@ export class SearchController {
     });
   }
 
-  // TODO(#4 prompt 2): add the JWT guard.
   @Get('suggest')
   suggest(
     @Query() query: Record<string, unknown>,

@@ -14,6 +14,7 @@ import {
   normalizeHttpExceptionBody,
   toSearchErrorResponse,
 } from './search-error.mapper';
+import { AuthUnavailableError, InvalidTokenError } from '../domain/errors/auth.errors';
 
 @Catch()
 export class SearchExceptionFilter implements ExceptionFilter {
@@ -29,16 +30,37 @@ export class SearchExceptionFilter implements ExceptionFilter {
 
     let mapped: MappedError;
 
-    if (exception instanceof HttpException) {
+    if (exception instanceof InvalidTokenError) {
+      mapped = {
+        status: HttpStatus.UNAUTHORIZED,
+        body: {
+          error_code: 'INVALID_TOKEN',
+          message: exception.message,
+        },
+      };
+    } else if (exception instanceof AuthUnavailableError) {
+      mapped = {
+        status: HttpStatus.SERVICE_UNAVAILABLE,
+        body: {
+          error_code: 'AUTH_UNAVAILABLE',
+          message: 'Authentication service temporarily unavailable',
+        },
+      };
+    } else if (exception instanceof HttpException) {
       const status = exception.getStatus();
 
       if (
         status < HttpStatus.INTERNAL_SERVER_ERROR ||
         status === HttpStatus.NOT_IMPLEMENTED
       ) {
+        if (status === HttpStatus.UNAUTHORIZED) {
+          response.setHeader('WWW-Authenticate', 'Bearer');
+        }
+
         response
           .status(status)
           .json(normalizeHttpExceptionBody(exception.getResponse()));
+
         return;
       }
 
@@ -75,6 +97,10 @@ export class SearchExceptionFilter implements ExceptionFilter {
         'SearchExceptionFilter',
       );
     });
+
+    if (mapped.status === HttpStatus.UNAUTHORIZED) {
+      response.setHeader('WWW-Authenticate', 'Bearer');
+    }
 
     response.status(mapped.status).json(mapped.body);
   }

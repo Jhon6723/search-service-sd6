@@ -14,6 +14,8 @@ export interface VerifiedIdentity {
   claims: Record<string, unknown>;
 }
 
+export const SEARCH_SCOPE = 'search';
+
 export interface TokenVerifier {
   verify(token: string): Promise<VerifiedIdentity>;
 }

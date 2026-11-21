@@ -7,6 +7,8 @@ import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { SEARCH_QUERY_STORE } from '../src/search/domain/ports/search-query-store.port';
+import { TOKEN_VERIFIER } from '../src/search/domain/ports/token-verifier.port';
+import { AuthUnavailableError } from '../src/search/domain/errors/auth.errors';
 import {
   SearchResponseDto,
   SuggestResponseDto,
@@ -22,6 +24,10 @@ const adapterMock = {
 const queryStoreMock = {
   search: jest.fn(),
   suggest: jest.fn(),
+};
+
+const verifierMock = {
+  verify: jest.fn(),
 };
 
 const searchResponse: SearchResponseDto = {
@@ -78,6 +84,8 @@ describe('Search API', () => {
       .useValue(adapterMock)
       .overrideProvider(SEARCH_QUERY_STORE)
       .useValue(queryStoreMock)
+      .overrideProvider(TOKEN_VERIFIER)
+      .useValue(verifierMock)
       .compile();
 
     app = moduleRef.createNestApplication();
@@ -87,8 +95,17 @@ describe('Search API', () => {
   beforeEach(() => {
     queryStoreMock.search.mockReset();
     queryStoreMock.suggest.mockReset();
+    verifierMock.verify.mockReset();
     queryStoreMock.search.mockResolvedValue(searchResponse);
     queryStoreMock.suggest.mockResolvedValue(suggestResponse);
+    verifierMock.verify.mockResolvedValue({
+      sub: 'user-1',
+      clientId: 'search-api',
+      scopes: ['search'],
+      groups: [],
+      realmRoles: [],
+      claims: {},
+    });
   });
 
   afterAll(async () => {
@@ -99,6 +116,7 @@ describe('Search API', () => {
     it('responds 200 with the SearchResponse contract shape', async () => {
       const response = await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .expect(200);
 
@@ -111,6 +129,7 @@ describe('Search API', () => {
 
       await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({
           q: 'incumplimiento penalidad',
           document_type: 'contrato',
@@ -139,6 +158,7 @@ describe('Search API', () => {
     it('applies the OpenAPI pagination defaults', async () => {
       await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .expect(200);
 
@@ -171,6 +191,7 @@ describe('Search API', () => {
       async (query, errorCode) => {
         const response = await request(app.getHttpServer())
           .get('/v1/search')
+          .set('Authorization', 'Bearer test-token')
           .query(query)
           .expect(400);
 
@@ -187,6 +208,7 @@ describe('Search API', () => {
       async (mode) => {
         const response = await request(app.getHttpServer())
           .get('/v1/search')
+          .set('Authorization', 'Bearer test-token')
           .query({ mode })
           .expect(501);
 
@@ -205,6 +227,7 @@ describe('Search API', () => {
 
       const response = await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .expect(503);
 
@@ -223,6 +246,7 @@ describe('Search API', () => {
 
       const response = await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .expect(500);
 
@@ -242,6 +266,7 @@ describe('Search API', () => {
 
       const response = await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .expect(500);
 
@@ -261,6 +286,7 @@ describe('Search API', () => {
 
       const response = await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .expect(503);
 
@@ -276,6 +302,7 @@ describe('Search API', () => {
     it('propagates the correlation id header', async () => {
       const response = await request(app.getHttpServer())
         .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
         .query({ q: 'contrato' })
         .set('x-correlation-id', 'corr-123')
         .expect(200);
@@ -288,6 +315,7 @@ describe('Search API', () => {
     it('responds 200 with the SuggestResponse contract shape', async () => {
       const response = await request(app.getHttpServer())
         .get('/v1/suggest')
+        .set('Authorization', 'Bearer test-token')
         .query({ prefix: 'Poliza', limit: 3 })
         .expect(200);
 
@@ -298,6 +326,7 @@ describe('Search API', () => {
     it('applies the OpenAPI limit default', async () => {
       await request(app.getHttpServer())
         .get('/v1/suggest')
+        .set('Authorization', 'Bearer test-token')
         .query({ prefix: 'Po' })
         .expect(200);
 
@@ -317,6 +346,7 @@ describe('Search API', () => {
       async (query, errorCode) => {
         const response = await request(app.getHttpServer())
           .get('/v1/suggest')
+          .set('Authorization', 'Bearer test-token')
           .query(query)
           .expect(400);
 
@@ -335,6 +365,7 @@ describe('Search API', () => {
 
       const response = await request(app.getHttpServer())
         .get('/v1/suggest')
+        .set('Authorization', 'Bearer test-token')
         .query({ prefix: 'Poliza' })
         .expect(503);
 
@@ -343,6 +374,120 @@ describe('Search API', () => {
         message: 'Search service is temporarily unavailable',
       });
       expect(JSON.stringify(response.body)).not.toContain('timeout');
+    });
+  });
+
+  describe('Authentication (JWT guard)', () => {
+    beforeEach(() => {
+      verifierMock.verify.mockResolvedValue({
+        sub: 'user-1',
+        clientId: 'search-api',
+        scopes: ['search'],
+        groups: [],
+        realmRoles: [],
+        claims: {},
+      });
+    });
+
+    it('GET /v1/search without token responds 401 UNAUTHORIZED', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/v1/search')
+        .query({ q: 'contrato' })
+        .expect(401);
+
+      expect(response.body).toEqual({
+        error_code: 'UNAUTHORIZED',
+        message: expect.any(String),
+      });
+      expect(response.headers['www-authenticate']).toContain('Bearer');
+      expect(verifierMock.verify).not.toHaveBeenCalled();
+    });
+
+    it('GET /v1/search with non-Bearer scheme responds 401 UNAUTHORIZED', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/v1/search')
+        .set('Authorization', 'Basic abc123')
+        .query({ q: 'contrato' })
+        .expect(401);
+
+      expect(response.body).toEqual({
+        error_code: 'UNAUTHORIZED',
+        message: expect.any(String),
+      });
+      expect(response.headers['www-authenticate']).toContain('Bearer');
+    });
+
+    it('GET /v1/search with token without search scope responds 401 INSUFFICIENT_SCOPE', async () => {
+      verifierMock.verify.mockResolvedValueOnce({
+        sub: 'user-2',
+        clientId: 'search-api',
+        scopes: ['ocr'],
+        groups: [],
+        realmRoles: [],
+        claims: {},
+      });
+
+      const response = await request(app.getHttpServer())
+        .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
+        .query({ q: 'contrato' })
+        .expect(401);
+
+      expect(response.body).toEqual({
+        error_code: 'INSUFFICIENT_SCOPE',
+        message: expect.any(String),
+      });
+      expect(response.headers['www-authenticate']).toContain('Bearer');
+      expect(queryStoreMock.search).not.toHaveBeenCalled();
+    });
+
+    it('GET /v1/search with valid token and search scope responds 200', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
+        .query({ q: 'contrato' })
+        .expect(200);
+
+      expect(response.body).toEqual(searchResponse);
+    });
+
+    it('GET /v1/search when authentication is unavailable responds 503 AUTH_UNAVAILABLE', async () => {
+      verifierMock.verify.mockRejectedValueOnce(
+        new AuthUnavailableError('Unable to obtain JWT verification keys'),
+      );
+
+      const response = await request(app.getHttpServer())
+        .get('/v1/search')
+        .set('Authorization', 'Bearer test-token')
+        .query({ q: 'contrato' })
+        .expect(503);
+
+      expect(response.body).toEqual({
+        error_code: 'AUTH_UNAVAILABLE',
+        message: 'Authentication service temporarily unavailable',
+      });
+      expect(JSON.stringify(response.body)).not.toContain(
+        'Unable to obtain JWT verification keys',
+      );
+    });
+
+    it('GET /v1/health remains public', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/v1/health')
+        .expect(200);
+
+      expect(response.body).toEqual({
+        status: 'ok',
+        service: 'search-service',
+      });
+    });
+
+    it('GET /v1/health/ready remains public', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/v1/health/ready')
+        .expect(200);
+
+      expect(response.body).toEqual({ status: 'ok' });
     });
   });
 });
