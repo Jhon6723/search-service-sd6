@@ -13,3 +13,7 @@ coverage/
 Thumbs.db
 .idea/
 *.swp
+
+# Artefactos locales de sesiones de agentes de IA y prompts
+session-*.md
+input*.txt

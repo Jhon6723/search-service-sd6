@@ -7,14 +7,14 @@ Microservicio de Búsqueda del capstone (Fase 2, ADR-0010): extrae el subsistema
 Arquitectura limpia de cuatro capas, homóloga a ocr-service (precedente ADR-0007: codebase propio, sin imports hacia otros servicios):
 
 - domain: tipos del contrato (OcrCompletedEvent con bloque metadata/permissions del ADR-0015, SearchDocumentRecord, DTOs de consulta), puertos (SearchIndexStore, EmbeddingProvider) y mappers.
-- application: casos de uso (pendiente en issues posteriores).
-- infrastructure: adaptador Elasticsearch detrás del puerto SearchIndexStore (upsert por document_id, ensureIndex, ping de readiness) y proveedor de embeddings sintético temporal solo para tests.
-- presentation: controladores HTTP (pendiente en la issue de la API de búsqueda).
+- application: casos de uso de consulta (SearchDocumentsUseCase, SuggestDocumentsUseCase) y de indexación (ProcessOcrCompletedUseCase).
+- infrastructure: adaptador Elasticsearch detrás de los puertos SearchIndexStore y SearchQueryStore (upsert por document_id, ensureIndex, búsqueda, sugerencias, ping de readiness), verificador JWT con jose (JoseTokenVerifier) y proveedor de embeddings sintético temporal solo para tests.
+- presentation: controlador HTTP GET /v1/search y GET /v1/suggest, SearchJwtGuard, filtro de excepciones con cuerpo de error uniforme y validación de parámetros.
 - shared: configuración por entorno con validación fail-closed, health y logging JSON con correlation_id.
 
 Dos entrypoints:
 
-- API de consulta: src/main.ts levanta el HTTP de NestJS.
+- API de consulta: src/main.ts levanta el HTTP de NestJS con la API de búsqueda protegida por JWT.
 - Indexador: src/indexer/main.ts levanta un application context que consumirá la cola search.indexing (el consumidor AMQP llega en search-service#3).
 
 ## Contrato OcrCompleted
@@ -39,7 +39,80 @@ El consumidor adapta ese cuerpo a la representación interna `OcrCompletedEvent`
 
 ## Variables de entorno (12FA, fail-closed)
 
-Ver .env.example. Requeridas: ELASTICSEARCH_NODE, JWT_ISSUER, JWT_AUDIENCE, JWKS_URI; además RABBITMQ_URL para el indexador. Opcionales: PORT (3000), SEARCH_INDEX_NAME (paperless_documents_v1), SEARCH_INDEXING_MAX_ATTEMPTS (4), SERVICE_NAME.
+Ver .env.example. Si falta una variable requerida el proceso no arranca.
+
+| Variable | Obligatoria | Descripción |
+| --- | --- | --- |
+| ELASTICSEARCH_NODE | sí | URL del nodo de Elasticsearch |
+| JWT_ISSUER | sí | issuer esperado del realm paperless-ocr |
+| JWT_AUDIENCE | sí | audience esperada (search-api) |
+| JWKS_URI | sí, salvo que se defina JWT_JWKS_JSON | endpoint certs del realm |
+| JWT_JWKS_JSON | no | JWKS inline para CI/local; tiene prioridad sobre JWKS_URI |
+| JWKS_COOLDOWN_MS | no | cooldown entre refetch del JWKS remoto (30000) |
+| JWKS_CACHE_MAX_AGE_MS | no | vigencia del caché del JWKS (600000) |
+| SEARCH_DEFAULT_VISIBILITY | no | restricted (defecto) u open; ver Permisos |
+| SEARCH_INDEX_NAME | no | índice de documentos (paperless_documents_v2) |
+| PORT | no | puerto HTTP (3000) |
+| SERVICE_NAME | no | nombre en los logs |
+| RABBITMQ_URL | solo indexador | conexión al broker |
+| SEARCH_INDEXING_MAX_ATTEMPTS | no | intentos por OcrCompleted (4) |
+
+## API de consulta
+
+GET /v1/search: búsqueda full-text BM25 con analizador español y fuzziness AUTO. Parámetros: q, mode (fulltext; semantic y hybrid responden 501 hasta la issue de embeddings), document_type, correspondent, tag, date_from, date_to (ISO 8601), page y page_size (máximo 50). Responde total, page, page_size, took_ms e items con score y highlights con marcas mark.
+
+GET /v1/suggest: autocompletado por prefijo (mínimo 2 caracteres, limit máximo 20) sobre el campo completion title_suggest.
+
+Errores con cuerpo uniforme de error_code y message, sin trazas internas:
+
+| Estado | error_code | Cuándo |
+| --- | --- | --- |
+| 400 | INVALID_* / BAD_REQUEST | parámetros inválidos |
+| 401 | UNAUTHORIZED | sin header Authorization o esquema distinto de Bearer |
+| 401 | INVALID_TOKEN | firma, expiración, issuer, audience o algoritmo inválidos |
+| 401 | INSUFFICIENT_SCOPE | token válido sin el scope search |
+| 501 | NOT_IMPLEMENTED | modo semantic o hybrid |
+| 503 | SERVICE_UNAVAILABLE | Elasticsearch no responde |
+| 503 | AUTH_UNAVAILABLE | no se pudo obtener el JWKS (fail-closed) |
+
+Todos los 401 incluyen el header WWW-Authenticate: Bearer. Las rutas /v1/health y /v1/health/ready son públicas.
+
+## Autenticación
+
+SearchJwtGuard valida el token Bearer con jose: algoritmo RS256 únicamente, firma contra el JWKS, issuer, audience, expiración (tolerancia de reloj de 30 segundos) y el scope search. No existe ningún modo que omita la verificación.
+
+- Producción: JWKS_URI apunta al endpoint certs del realm paperless-ocr. jose cachea las claves y refresca ante un kid desconocido, respetando el cooldown.
+- CI y desarrollo local: JWT_JWKS_JSON con un JWKS inline. Solo para CI/local; la firma y los claims se validan igual. Las pruebas generan un par RSA en memoria, no hay claves privadas en el repositorio.
+- Un JWKS inalcanzable o roto produce 503 AUTH_UNAVAILABLE, nunca un acceso permitido.
+
+## Permisos (ADR-0015)
+
+Cada documento indexado lleva el bloque permissions con owner_user_id, viewer_user_ids y viewer_group_ids. Search y suggest restringen los resultados a lo que la identidad del token puede leer:
+
+- owner_user_id y viewer_user_ids se comparan con el claim numérico del usuario (user_id, paperless_user_id o userId). El sub de Keycloak es un UUID y no se usa para permisos.
+- viewer_group_ids se compara con los valores del claim groups que sean estrictamente numéricos. Los demás (nombres o paths) se ignoran.
+- Los roles del realm no otorgan acceso a documentos (sin bypass de administrador).
+- Sin claim de usuario ni grupos numéricos solo pueden verse, si la política es open, los documentos sin permisos.
+
+Política para documentos sin permisos declarados (bloque ausente, vacío o sin campos útiles), configurable con SEARCH_DEFAULT_VISIBILITY:
+
+- restricted (defecto): nadie los ve. Es fail-closed porque el bloque es best-effort en el contrato y su ausencia puede deberse a un fallo del plugin.
+- open: los ve cualquier identidad autenticada con scope search. Expone todo documento sin permisos; usarlo solo en entornos de demostración.
+
+La política se resuelve al consultar, no al indexar, por lo que cambiarla no exige reindexar.
+
+Para el autocompletado, el completion suggester no admite filtros, por lo que title_suggest usa un único contexto de categoría llamado access con valores user:id, group:id y unscoped, que se escriben en el upsert y se consultan según la identidad.
+
+Requisito para el realm: los tokens de usuario deben incluir el id numérico del usuario de Paperless-ngx y los ids numéricos de sus grupos en el claim groups, mediante protocol mappers. Un token de servicio por client credentials no trae identidad de usuario, por lo que con la política restricted no ve ningún documento. Este mapeo queda acoplado a la decisión de validación en el borde (Kong) descrita en el ADR-0015.
+
+## Migración a paperless_documents_v2
+
+El cambio del mapping de title_suggest (contexto access) no se puede aplicar sobre un índice existente, por lo que el servicio usa un índice nuevo, paperless_documents_v2, que se crea solo al arrancar.
+
+- El índice v2 empieza vacío. Los documentos se reindexan reprocesando los eventos OcrCompleted (reproducción desde el broker o reprocesamiento de los documentos).
+- Una copia directa con la API _reindex no sirve tal cual, porque el campo title_suggest de v1 no trae el contexto access.
+- Una vez verificado v2, el índice v1 y su índice de eventos procesados se pueden eliminar manualmente.
+- Todos los entrypoints deben apuntar al mismo SEARCH_INDEX_NAME.
 
 ## Comandos
 
@@ -60,9 +133,39 @@ docker compose up -d elasticsearch   # Elasticsearch 8.15.0 single-node
 docker compose up -d                 # motor + API
 ```
 
-Al arrancar, cualquier entrypoint intenta ensureIndex (OnModuleInit de SearchModule) y crea el índice paperless_documents_v1 de forma idempotente con los mappings de la PoC: analizador español, completion, dense_vector de 384 dims (ADR-0016) y el bloque permissions del ADR-0015. Si Elasticsearch aún no responde en el boot, el proceso sigue vivo y la sonda GET /v1/health/ready reintenta el provisionamiento en cada llamada: reporta 503 mientras el clúster esté caído o en rojo y crea el índice en cuanto llega.
+Al arrancar, cualquier entrypoint intenta ensureIndex (OnModuleInit de SearchModule) y crea el índice paperless_documents_v2 de forma idempotente con los mappings de la PoC: analizador español, completion, dense_vector de 384 dims (ADR-0016) y el bloque permissions del ADR-0015. Si Elasticsearch aún no responde en el boot, el proceso sigue vivo y la sonda GET /v1/health/ready reintenta el provisionamiento en cada llamada: reporta 503 mientras el clúster esté caído o en rojo y crea el índice en cuanto llega.
 
-Las pruebas de integración contra Elasticsearch real son opt-in: con el contenedor arriba, ELASTICSEARCH_NODE=http://localhost:9200 npm test las habilita; sin la variable se omiten.
+## Pruebas
+
+Las pruebas unitarias y de API con dependencias simuladas corren sin servicios externos:
+
+```
+npm test
+```
+
+Las suites contra servicios reales son opt-in y se omiten si faltan las variables.
+
+Elasticsearch real (índice, e2e HTTP con permisos, filtros, paginación, highlights y suggest). Usan un índice propio por ejecución, documentos sintéticos y un JWKS generado en memoria; no requieren Keycloak:
+
+```
+docker compose up -d elasticsearch
+ELASTICSEARCH_NODE=http://localhost:9200 npm test
+```
+
+Keycloak y Elasticsearch reales (token por client credentials del cliente con scope search, validado contra el JWKS del realm paperless-ocr). El secreto nunca se guarda en el repositorio:
+
+```
+RUN_SEARCH_KEYCLOAK_IT=1 \
+ELASTICSEARCH_NODE=http://localhost:9200 \
+KEYCLOAK_TOKEN_URL=http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/token \
+KEYCLOAK_CLIENT_ID=<cliente con scope search> \
+KEYCLOAK_CLIENT_SECRET=<secreto> \
+JWT_ISSUER=http://localhost:8081/realms/paperless-ocr \
+JWKS_URI=http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs \
+npx jest test/search-keycloak.integration.spec.ts
+```
+
+El token de servicio no trae identidad de usuario, así que esta suite valida la cadena de autenticación y no el contenido de los resultados.
 
 ## Imagen y CI
 

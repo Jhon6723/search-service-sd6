@@ -51,7 +51,7 @@ export class SearchModule implements OnModuleInit {
   ) {}
 
   /**
-   * Migracion del indice paperless_documents_v1: ensureIndex es
+   * Migracion del indice paperless_documents_v2: ensureIndex es
    * idempotente, el primer entrypoint en levantar (API o indexador) lo
    * crea y los demas lo detectan existente. Si Elasticsearch aun no
    * responde el boot continua igualmente —liveness debe sobrevivir— y
