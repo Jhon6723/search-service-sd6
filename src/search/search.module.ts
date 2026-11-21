@@ -6,6 +6,7 @@ import {
   SearchConfig,
 } from '../shared/config/search.config';
 import { SEARCH_INDEX_STORE } from './domain/ports/search-index-store.port';
+import { SEARCH_QUERY_STORE } from './domain/ports/search-query-store.port';
 import {
   EMBEDDING_PROVIDER,
   EmbeddingProvider,
@@ -35,8 +36,12 @@ import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elast
       provide: SEARCH_INDEX_STORE,
       useExisting: ElasticsearchSearchAdapter,
     },
+    {
+      provide: SEARCH_QUERY_STORE,
+      useExisting: ElasticsearchSearchAdapter,
+    },
   ],
-  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, ElasticsearchSearchAdapter],
+  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, SEARCH_QUERY_STORE, ElasticsearchSearchAdapter],
 })
 export class SearchModule implements OnModuleInit {
   constructor(

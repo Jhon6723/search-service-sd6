@@ -1,6 +1,7 @@
 import { EmbeddingProvider } from '../../domain/ports/embedding-provider.port';
 import { SearchIndexStore } from '../../domain/ports/search-index-store.port';
 import { ElasticsearchRequestError } from './elasticsearch.error';
+import { SearchQueryStore } from '../../domain/ports/search-query-store.port';
 import {
   SearchDocumentRecord,
   SearchHitItem,
@@ -22,7 +23,8 @@ export const EMBEDDING_DIMS = 384;
  * desde la PoC (ocr-service/pocs/search-poc/src/elastic.adapter.ts) con
  * el bloque permissions del ADR-0015.
  */
-export class ElasticsearchSearchAdapter implements SearchIndexStore {
+export class ElasticsearchSearchAdapter
+  implements SearchIndexStore, SearchQueryStore {
   constructor(
     private readonly baseUrl: string,
     private readonly indexName: string,
