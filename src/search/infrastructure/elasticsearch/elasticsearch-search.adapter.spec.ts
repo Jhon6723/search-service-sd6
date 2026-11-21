@@ -106,6 +106,7 @@ describe('ElasticsearchSearchAdapter', () => {
 
       const body = JSON.parse(init.body as string);
       expect(body.document_id).toBe('doc-42');
+      expect(body.last_event_id).toBe('evt-1');
       expect(body.permissions.owner_user_id).toBe(7);
       expect(body.title_suggest.input).toEqual([
         'Factura EPM',

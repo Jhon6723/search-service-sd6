@@ -14,10 +14,7 @@ async function bootstrap(): Promise<void> {
   });
   // Habilita los hooks de apagado ordenado nativos de NestJS (SIGTERM, SIGINT)
   app.enableShutdownHooks();
-  logger.log(
-    'Search indexer bootstrap OK; AMQP consumer arrives in search-service#3',
-    'Bootstrap',
-  );
+  logger.log('Search indexer bootstrap OK', 'Bootstrap');
 }
 
 bootstrap().catch((error: unknown) => {

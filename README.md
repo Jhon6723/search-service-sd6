@@ -17,9 +17,29 @@ Dos entrypoints:
 - API de consulta: src/main.ts levanta el HTTP de NestJS.
 - Indexador: src/indexer/main.ts levanta un application context que consumirá la cola search.indexing (el consumidor AMQP llega en search-service#3).
 
+## Contrato OcrCompleted
+
+El indexador consume `OcrCompleted` desde el exchange `ocr.events` (routing key `ocr.completed.v1`, `type=OcrCompleted`, header `x-schema-version=1`) con el cuerpo plano enriquecido que define el ADR-0015:
+
+| Campo | Obligatorio | Validación |
+| --- | --- | --- |
+| `job_id` | sí | string no vacío |
+| `external_reference` | sí | string no vacío |
+| `correlation_id` | sí | string no vacío |
+| `language` | sí | string no vacío |
+| `page_count` | sí | entero >= 0 |
+| `result_ref` | sí | string no vacío |
+| `text` | sí | string (puede ser vacío) |
+| `created_at` | no | string no vacío |
+| `metadata` | no | validación best-effort de title, correspondent, document_type, tags y permissions |
+| `artifact_ref` | no | aceptado por compatibilidad, se ignora |
+| `options` | no | aceptado por compatibilidad, se ignora |
+
+El consumidor adapta ese cuerpo a la representación interna `OcrCompletedEvent`: `event_id` se deriva de la propiedad AMQP `messageId` (obligatoria) y `occurred_at` de la propiedad AMQP `timestamp` (segundos desde epoch, según AMQP 0-9-1) convertida a ISO 8601; si el timestamp falta, se usa la hora de recepción. `event_type` se fija a `OcrCompleted` y `payload` agrupa los campos indexables. Un cuerpo que no cumpla el contrato (por ejemplo, el plano anterior de solo cinco campos) se rechaza como poison y termina en `search.indexing.dlq` sin reintentos.
+
 ## Variables de entorno (12FA, fail-closed)
 
-Ver .env.example. Requeridas: ELASTICSEARCH_NODE, JWT_ISSUER, JWT_AUDIENCE, JWKS_URI; además RABBITMQ_URL para el indexador. Opcionales: PORT (3000), SEARCH_INDEX_NAME (paperless_documents_v1), SERVICE_NAME.
+Ver .env.example. Requeridas: ELASTICSEARCH_NODE, JWT_ISSUER, JWT_AUDIENCE, JWKS_URI; además RABBITMQ_URL para el indexador. Opcionales: PORT (3000), SEARCH_INDEX_NAME (paperless_documents_v1), SEARCH_INDEXING_MAX_ATTEMPTS (4), SERVICE_NAME.
 
 ## Comandos
 

@@ -1,5 +1,7 @@
 import { requireEnv } from './env.validation';
 
+export const RABBITMQ_CONFIG = Symbol('RABBITMQ_CONFIG');
+
 export interface RabbitMqConfig {
   url: string;
 }

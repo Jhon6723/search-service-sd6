@@ -36,7 +36,7 @@ import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elast
       useExisting: ElasticsearchSearchAdapter,
     },
   ],
-  exports: [SEARCH_INDEX_STORE, ElasticsearchSearchAdapter],
+  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, ElasticsearchSearchAdapter],
 })
 export class SearchModule implements OnModuleInit {
   constructor(
