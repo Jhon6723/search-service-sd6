@@ -85,13 +85,25 @@ describeIfEs('Elasticsearch integration (opt-in)', () => {
     expect(stored._source.permissions.owner_user_id).toBe(7);
   });
 
-  it('answers a basic fulltext query', async () => {
+  it('answers a basic fulltext query for the document owner', async () => {
+    const response = await adapter.search(
+      {
+        q: 'factura',
+        mode: 'fulltext',
+      },
+      { userId: 7, groups: [] },
+    );
+
+    expect(response.total).toBeGreaterThanOrEqual(1);
+    expect(response.items[0].document_id).toBe('doc-it-1');
+  });
+
+  it('hides the document without an access context (fail-closed)', async () => {
     const response = await adapter.search({
       q: 'factura',
       mode: 'fulltext',
     });
 
-    expect(response.total).toBeGreaterThanOrEqual(1);
-    expect(response.items[0].document_id).toBe('doc-it-1');
+    expect(response.total).toBe(0);
   });
 });

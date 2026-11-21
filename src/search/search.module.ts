@@ -6,6 +6,7 @@ import {
   SearchConfig,
 } from '../shared/config/search.config';
 import { SEARCH_INDEX_STORE } from './domain/ports/search-index-store.port';
+import { SEARCH_QUERY_STORE } from './domain/ports/search-query-store.port';
 import {
   EMBEDDING_PROVIDER,
   EmbeddingProvider,
@@ -28,6 +29,7 @@ import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elast
           config.elasticsearchNode,
           config.indexName,
           embeddingProvider,
+          config.defaultVisibility,
         ),
       inject: [SEARCH_CONFIG, { token: EMBEDDING_PROVIDER, optional: true }],
     },
@@ -35,8 +37,12 @@ import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elast
       provide: SEARCH_INDEX_STORE,
       useExisting: ElasticsearchSearchAdapter,
     },
+    {
+      provide: SEARCH_QUERY_STORE,
+      useExisting: ElasticsearchSearchAdapter,
+    },
   ],
-  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, ElasticsearchSearchAdapter],
+  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, SEARCH_QUERY_STORE, ElasticsearchSearchAdapter],
 })
 export class SearchModule implements OnModuleInit {
   constructor(
@@ -45,7 +51,7 @@ export class SearchModule implements OnModuleInit {
   ) {}
 
   /**
-   * Migracion del indice paperless_documents_v1: ensureIndex es
+   * Migracion del indice paperless_documents_v2: ensureIndex es
    * idempotente, el primer entrypoint en levantar (API o indexador) lo
    * crea y los demas lo detectan existente. Si Elasticsearch aun no
    * responde el boot continua igualmente —liveness debe sobrevivir— y

@@ -1,5 +1,5 @@
 # Entorno local del Microservicio de Busqueda (Database per Service:
-# el indice paperless_documents_v1 es propiedad exclusiva de este servicio).
+# el indice paperless_documents_v2 es propiedad exclusiva de este servicio).
 #
 #   docker compose up -d elasticsearch   # solo el motor
 #   docker compose up -d                 # motor + broker + API + indexador
@@ -54,7 +54,9 @@ services:
       PORT: "3000"
       SERVICE_NAME: search-service
       ELASTICSEARCH_NODE: http://elasticsearch:9200
-      SEARCH_INDEX_NAME: paperless_documents_v1
+      SEARCH_INDEX_NAME: paperless_documents_v2
+      # Politica para documentos sin permisos: restricted (defecto) u open.
+      SEARCH_DEFAULT_VISIBILITY: ${SEARCH_DEFAULT_VISIBILITY:-restricted}
       # JWT requerido por la config fail-closed; apunta al realm local
       # de Keycloak del stack de desarrollo (ocr-service#54).
       JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8081/realms/paperless-ocr}
@@ -86,7 +88,7 @@ services:
     environment:
       SERVICE_NAME: search-indexer
       ELASTICSEARCH_NODE: http://elasticsearch:9200
-      SEARCH_INDEX_NAME: paperless_documents_v1
+      SEARCH_INDEX_NAME: paperless_documents_v2
       RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-ocr}:${RABBITMQ_DEFAULT_PASS:-ocr_dev_pass}@rabbitmq:5672
       SEARCH_INDEXING_MAX_ATTEMPTS: "4"
       # La config compartida exige JWT aunque el indexador no lo use.

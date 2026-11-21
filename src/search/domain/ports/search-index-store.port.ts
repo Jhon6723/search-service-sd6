@@ -4,7 +4,7 @@ export const SEARCH_INDEX_STORE = Symbol('SEARCH_INDEX_STORE');
 
 /**
  * Puerto de dominio del indice de busqueda (Database per Service: el
- * indice paperless_documents_v1 es propiedad exclusiva de este servicio).
+ * indice paperless_documents_v2 es propiedad exclusiva de este servicio).
  * El dominio conoce el contrato, nunca el cliente de Elasticsearch.
  */
 export interface SearchIndexStore {
