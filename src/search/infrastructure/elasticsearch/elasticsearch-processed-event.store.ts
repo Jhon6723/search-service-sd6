@@ -141,7 +141,7 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
 
   private createClaim(messageId: string): Promise<Response> {
     return fetch(
-      `${this.documentUrl(messageId)}?refresh=wait_for&op_type=create`,
+      `${this.documentUrl(messageId)}?refresh=true&op_type=create`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -155,7 +155,7 @@ export class ElasticsearchProcessedEventStore implements ProcessedEventStore {
     current: StoredClaim,
   ): Promise<Response> {
     return fetch(
-      `${this.documentUrl(messageId)}?refresh=wait_for&if_seq_no=${current._seq_no}&if_primary_term=${current._primary_term}`,
+      `${this.documentUrl(messageId)}?refresh=true&if_seq_no=${current._seq_no}&if_primary_term=${current._primary_term}`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

@@ -30,6 +30,7 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
   private channel: amqp.ConfirmChannel | null = null;
   private initPromise: Promise<void> | null = null;
   private closePromise: Promise<void> | null = null;
+  private shuttingDown = false;
   private readonly drainHandlers: Array<() => Promise<void>> = [];
 
   constructor(
@@ -74,6 +75,10 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async doClose(): Promise<void> {
+    // Marca el apagado ordenado ANTES de cerrar nada, para que los
+    // eventos 'close' que provocamos nosotros no disparen el fail-fast.
+    this.shuttingDown = true;
+
     await this.initPromise?.catch(() => undefined);
 
     const handlers = this.drainHandlers.splice(0);
@@ -161,6 +166,18 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
       this.connection = connection;
       this.channel = channel;
 
+      // Fail-fast: si el broker o el canal se cierran fuera del apagado
+      // ordenado, el consumidor quedaria suscrito a un canal muerto
+      // (zombie). Terminamos el proceso para que el orquestador lo
+      // reinicie. Se registran tras declarar la topologia para no
+      // disparar esto durante un fallo de inicializacion.
+      connection.on('close', (error?: unknown) => {
+        this.handleUnexpectedClose('connection', error);
+      });
+      channel.on('close', () => {
+        this.handleUnexpectedClose('channel');
+      });
+
       this.logger.log(
         `RabbitMQ topology declared for ${maskedUrl}`,
         'AmqpConnectionService',
@@ -172,6 +189,29 @@ export class AmqpConnectionService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(message, 'AmqpConnectionService');
       throw new Error(message);
     }
+  }
+
+  private handleUnexpectedClose(
+    kind: 'connection' | 'channel',
+    error?: unknown,
+  ): void {
+    if (this.shuttingDown) {
+      return;
+    }
+
+    const reason =
+      error === undefined ? '' : `: ${this.describeError(error)}`;
+
+    this.logger.error(
+      `RabbitMQ ${kind} closed unexpectedly${reason}; exiting so the orchestrator restarts the indexer`,
+      'AmqpConnectionService',
+    );
+    this.exitProcess(1);
+  }
+
+  /** Separado para poder sustituirlo en pruebas. */
+  protected exitProcess(code: number): void {
+    process.exit(code);
   }
 
   private describeError(error: unknown): string {

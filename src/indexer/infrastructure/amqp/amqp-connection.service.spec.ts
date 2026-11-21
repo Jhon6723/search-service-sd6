@@ -73,6 +73,26 @@ function createService(logger: LoggerMock): AmqpConnectionService {
   );
 }
 
+class TestableConnectionService extends AmqpConnectionService {
+  readonly exitMock = jest.fn();
+
+  protected override exitProcess(code: number): void {
+    this.exitMock(code);
+  }
+}
+
+function emitted(mock: jest.Mock, event: string): (...args: unknown[]) => void {
+  const call = mock.mock.calls.find(([name]) => name === event) as
+    | [string, (...args: unknown[]) => void]
+    | undefined;
+
+  if (call === undefined) {
+    throw new Error(`no '${event}' listener registered`);
+  }
+
+  return call[1];
+}
+
 function asChannelModel(connection: ConnectionMock): ChannelModel {
   return connection as unknown as ChannelModel;
 }
@@ -220,6 +240,64 @@ describe('AmqpConnectionService', () => {
     await service.close();
 
     expect(order).toEqual(['drain', 'channel']);
+  });
+
+  describe('fail-fast on unexpected close', () => {
+    it('exits when the connection closes outside a graceful shutdown', async () => {
+      const service = new TestableConnectionService(
+        config,
+        logger as unknown as JsonLogger,
+      );
+      await service.onModuleInit();
+
+      emitted(connection.on, 'close')(new Error('broker went away'));
+
+      expect(service.exitMock).toHaveBeenCalledWith(1);
+      expect(logger.error.mock.calls.flat().join(' ')).toContain(
+        'connection closed unexpectedly',
+      );
+    });
+
+    it('exits when the channel closes outside a graceful shutdown', async () => {
+      const service = new TestableConnectionService(
+        config,
+        logger as unknown as JsonLogger,
+      );
+      await service.onModuleInit();
+
+      emitted(channel.on, 'close')();
+
+      expect(service.exitMock).toHaveBeenCalledWith(1);
+    });
+
+    it('does not exit when the close is part of a graceful shutdown', async () => {
+      const service = new TestableConnectionService(
+        config,
+        logger as unknown as JsonLogger,
+      );
+      await service.onModuleInit();
+
+      const closing = service.close();
+      emitted(channel.on, 'close')();
+      emitted(connection.on, 'close')();
+      await closing;
+
+      expect(service.exitMock).not.toHaveBeenCalled();
+    });
+
+    it('does not register close listeners if topology declaration fails', async () => {
+      channel.assertExchange.mockRejectedValue(new Error('boom'));
+      const service = new TestableConnectionService(
+        config,
+        logger as unknown as JsonLogger,
+      );
+
+      await expect(service.onModuleInit()).rejects.toThrow();
+
+      expect(
+        connection.on.mock.calls.some(([name]) => name === 'close'),
+      ).toBe(false);
+    });
   });
 });
 

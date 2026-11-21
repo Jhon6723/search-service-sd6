@@ -54,7 +54,8 @@ interface MessageOptions {
   extraHeaders?: Record<string, unknown>;
 }
 
-const eventTimestamp = Date.parse('2026-11-20T00:00:00Z');
+// AMQP timestamp: segundos desde epoch
+const eventTimestamp = Math.floor(Date.parse('2026-11-20T00:00:00Z') / 1000);
 
 const validBody = {
   job_id: 'job-1',
@@ -83,7 +84,7 @@ const validBody = {
 const expectedEvent = {
   event_id: 'msg-1',
   event_type: 'OcrCompleted',
-  occurred_at: new Date(eventTimestamp).toISOString(),
+  occurred_at: new Date(eventTimestamp * 1000).toISOString(),
   correlation_id: 'corr-1',
   payload: {
     job_id: 'job-1',
@@ -243,14 +244,21 @@ describe('AmqpConsumerService', () => {
   });
 
   it('uses the AMQP timestamp as occurred_at', async () => {
-    const timestamp = Date.parse('2026-11-18T12:34:56Z');
+    // AMQP timestamp en segundos (no milisegundos)
+    const timestamp = Math.floor(Date.parse('2026-11-18T12:34:56Z') / 1000);
     const message = createMessage({ timestamp });
 
     await deliver(message);
 
     expect(processor.execute).toHaveBeenCalledWith(
       expect.objectContaining({
-        occurred_at: new Date(timestamp).toISOString(),
+        occurred_at: new Date(timestamp * 1000).toISOString(),
+      }),
+      { messageId: 'msg-1' },
+    );
+    expect(processor.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        occurred_at: '2026-11-18T12:34:56.000Z',
       }),
       { messageId: 'msg-1' },
     );

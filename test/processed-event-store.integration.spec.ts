@@ -64,7 +64,7 @@ describeIfEs('ElasticsearchProcessedEventStore integration (opt-in)', () => {
   it('reclaims a message whose lease expired', async () => {
     const messageId = 'msg-expired';
     const write = await fetch(
-      `${documentUrl(messageId)}?refresh=wait_for&op_type=create`,
+      `${documentUrl(messageId)}?refresh=true&op_type=create`,
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

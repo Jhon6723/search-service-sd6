@@ -51,7 +51,7 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
-      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}?refresh=wait_for&op_type=create`,
+      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}?refresh=true&op_type=create`,
       expect.objectContaining({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -134,7 +134,7 @@ describe('ElasticsearchProcessedEventStore', () => {
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       4,
-      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}?refresh=wait_for&if_seq_no=7&if_primary_term=2`,
+      `${baseUrl}/${indexName}/_doc/${documentId('msg-1')}?refresh=true&if_seq_no=7&if_primary_term=2`,
       expect.objectContaining({ method: 'PUT' }),
     );
   });

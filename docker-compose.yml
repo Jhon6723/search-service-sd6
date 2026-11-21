@@ -2,7 +2,7 @@
 # el indice paperless_documents_v1 es propiedad exclusiva de este servicio).
 #
 #   docker compose up -d elasticsearch   # solo el motor
-#   docker compose up -d                 # motor + API
+#   docker compose up -d                 # motor + broker + API + indexador
 #
 # El indice se crea solo al arrancar la API/indexador (ensureIndex en
 # SearchModule.onModuleInit); depend_on healthy ordena el arranque.
@@ -62,6 +62,30 @@ services:
       JWKS_URI: ${JWKS_URI:-http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs}
     ports:
       - "3000:3000"
+
+  search-indexer:
+    build: .
+    container_name: sd6-search-indexer
+    command: ["node", "dist/indexer/main.js"]
+    restart: unless-stopped
+    # La imagen trae un HEALTHCHECK HTTP de la API; el indexador no expone HTTP.
+    healthcheck:
+      disable: true
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: search-indexer
+      ELASTICSEARCH_NODE: http://elasticsearch:9200
+      SEARCH_INDEX_NAME: paperless_documents_v1
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-ocr}:${RABBITMQ_DEFAULT_PASS:-ocr_dev_pass}@rabbitmq:5672
+      SEARCH_INDEXING_MAX_ATTEMPTS: "4"
+      # La config compartida exige JWT aunque el indexador no lo use.
+      JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8081/realms/paperless-ocr}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-search-api}
+      JWKS_URI: ${JWKS_URI:-http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs}
 
 volumes:
   es-data:

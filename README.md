@@ -35,7 +35,7 @@ El indexador consume `OcrCompleted` desde el exchange `ocr.events` (routing key 
 | `artifact_ref` | no | aceptado por compatibilidad, se ignora |
 | `options` | no | aceptado por compatibilidad, se ignora |
 
-El consumidor adapta ese cuerpo a la representación interna `OcrCompletedEvent`: `event_id` se deriva de la propiedad AMQP `messageId` (obligatoria) y `occurred_at` de la propiedad AMQP `timestamp` convertida a ISO 8601; si el timestamp falta, se usa la hora de recepción. `event_type` se fija a `OcrCompleted` y `payload` agrupa los campos indexables. Un cuerpo que no cumpla el contrato (por ejemplo, el plano anterior de solo cinco campos) se rechaza como poison y termina en `search.indexing.dlq` sin reintentos.
+El consumidor adapta ese cuerpo a la representación interna `OcrCompletedEvent`: `event_id` se deriva de la propiedad AMQP `messageId` (obligatoria) y `occurred_at` de la propiedad AMQP `timestamp` (segundos desde epoch, según AMQP 0-9-1) convertida a ISO 8601; si el timestamp falta, se usa la hora de recepción. `event_type` se fija a `OcrCompleted` y `payload` agrupa los campos indexables. Un cuerpo que no cumpla el contrato (por ejemplo, el plano anterior de solo cinco campos) se rechaza como poison y termina en `search.indexing.dlq` sin reintentos.
 
 ## Variables de entorno (12FA, fail-closed)
 

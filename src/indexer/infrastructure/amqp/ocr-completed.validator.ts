@@ -138,7 +138,8 @@ function resolveOccurredAt(timestamp: number | undefined): string {
     return new Date().toISOString();
   }
 
-  return new Date(timestamp).toISOString();
+  // AMQP 0-9-1 define timestamp en segundos desde epoch.
+  return new Date(timestamp * 1000).toISOString();
 }
 
 function validateMetadata(value: unknown): void {

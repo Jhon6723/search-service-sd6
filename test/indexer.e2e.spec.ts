@@ -189,7 +189,7 @@ describeIfE2E('Indexer end-to-end (opt-in)', () => {
         contentType: 'application/json',
         messageId,
         type: 'OcrCompleted',
-        timestamp: Date.now(),
+        timestamp: Math.floor(Date.now() / 1000),
         headers: { 'x-schema-version': 1 },
       },
     );

@@ -11,7 +11,7 @@ import {
   IndexingConfig,
   loadIndexingConfig,
 } from '../shared/config/indexing.config';
-import { loadSearchConfig } from '../shared/config/search.config';
+import { SEARCH_CONFIG, SearchConfig } from '../shared/config/search.config';
 import {
   RABBITMQ_CONFIG,
   RabbitMqConfig,
@@ -58,13 +58,12 @@ import { AmqpRetryPublisher } from './infrastructure/amqp/amqp-retry.publisher';
     },
     {
       provide: PROCESSED_EVENT_STORE,
-      useFactory: () => {
-        const config = loadSearchConfig();
-        return new ElasticsearchProcessedEventStore(
+      useFactory: (config: SearchConfig) =>
+        new ElasticsearchProcessedEventStore(
           config.elasticsearchNode,
           processedEventsIndexName(config.indexName),
-        );
-      },
+        ),
+      inject: [SEARCH_CONFIG],
     },
     ProcessOcrCompletedUseCase,
     {
