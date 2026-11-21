@@ -62,6 +62,13 @@ services:
       JWKS_URI: ${JWKS_URI:-http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs}
     ports:
       - "3000:3000"
+    networks:
+      default:
+      capstone:
+        # En la red externa el contenedor solo responde por su
+        # container_name; el alias fija el DNS que Kong espera.
+        aliases:
+          - search-api
 
   search-indexer:
     build: .
@@ -90,3 +97,12 @@ services:
 volumes:
   es-data:
   rabbitmq-data:
+
+# Kong Gateway (ocr-service) enruta /v1/search, /v1/suggest y /v1/health
+# hacia search-api por DNS dentro de la red compartida del capstone.
+# La red la crea el docker-compose de ocr-service; si este stack arranca
+# primero, creela a mano: docker network create capstone-network
+networks:
+  capstone:
+    name: capstone-network
+    external: true
