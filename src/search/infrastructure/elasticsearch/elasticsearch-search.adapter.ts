@@ -350,7 +350,7 @@ export class ElasticsearchSearchAdapter
     if (mode === 'semantic' && q && this.embeddingProvider) {
       esBody.knn = {
         field: 'embedding',
-        query_vector: this.embeddingProvider.embed(q),
+        query_vector: await this.embeddingProvider.embed(q, 'query'),
         k: Math.max(10, pageSize),
         num_candidates: 50,
         ...(filterClauses.length > 0 ? { filter: filterClauses } : {}),
@@ -372,7 +372,7 @@ export class ElasticsearchSearchAdapter
       };
       esBody.knn = {
         field: 'embedding',
-        query_vector: this.embeddingProvider.embed(q),
+        query_vector: await this.embeddingProvider.embed(q, 'query'),
         k: Math.max(10, pageSize),
         num_candidates: 50,
         boost: 0.6,

@@ -17,6 +17,7 @@ import {
   ElasticsearchProcessedEventStore,
   processedEventsIndexName,
 } from './infrastructure/elasticsearch/elasticsearch-processed-event.store';
+import { TransformersEmbeddingProvider } from './infrastructure/embedding/transformers-embedding.provider';
 
 @Module({
   providers: [
@@ -55,8 +56,16 @@ import {
         ),
       inject: [SEARCH_CONFIG],
     },
+    {
+      provide: EMBEDDING_PROVIDER,
+      useFactory: (config: SearchConfig) =>
+        config.semanticEnabled
+          ? new TransformersEmbeddingProvider(config.embeddingModel)
+          : undefined,
+      inject: [SEARCH_CONFIG],
+    },
   ],
-  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, SEARCH_QUERY_STORE, PROCESSED_EVENT_STORE, ElasticsearchSearchAdapter],
+  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, SEARCH_QUERY_STORE, PROCESSED_EVENT_STORE, EMBEDDING_PROVIDER, ElasticsearchSearchAdapter],
 })
 export class SearchModule implements OnModuleInit {
   constructor(

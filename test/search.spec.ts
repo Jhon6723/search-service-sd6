@@ -8,6 +8,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { SEARCH_QUERY_STORE } from '../src/search/domain/ports/search-query-store.port';
 import { SearchAccessContext } from '../src/search/domain/ports/search-query-store.port';
+import { EMBEDDING_PROVIDER } from '../src/search/domain/ports/embedding-provider.port';
 import { TOKEN_VERIFIER } from '../src/search/domain/ports/token-verifier.port';
 import { AuthUnavailableError } from '../src/search/domain/errors/auth.errors';
 import {
@@ -221,6 +222,49 @@ describe('Search API', () => {
         expect(queryStoreMock.search).not.toHaveBeenCalled();
       },
     );
+
+    describe('with a configured embedding provider', () => {
+      let semanticApp: INestApplication;
+      const embedMock = jest.fn().mockResolvedValue(new Array(384).fill(0));
+
+      beforeAll(async () => {
+        const moduleRef = await Test.createTestingModule({
+          imports: [AppModule],
+        })
+          .overrideProvider(ElasticsearchSearchAdapter)
+          .useValue(adapterMock)
+          .overrideProvider(SEARCH_QUERY_STORE)
+          .useValue(queryStoreMock)
+          .overrideProvider(TOKEN_VERIFIER)
+          .useValue(verifierMock)
+          .overrideProvider(EMBEDDING_PROVIDER)
+          .useValue({ embed: embedMock })
+          .compile();
+
+        semanticApp = moduleRef.createNestApplication();
+        await semanticApp.init();
+      });
+
+      afterAll(async () => {
+        await semanticApp.close();
+      });
+
+      it.each(['semantic', 'hybrid'])(
+        'delegates the %s query to the store',
+        async (mode) => {
+          await request(semanticApp.getHttpServer())
+            .get('/v1/search')
+            .set('Authorization', 'Bearer test-token')
+            .query({ q: 'contrato', mode })
+            .expect(200);
+
+          expect(queryStoreMock.search).toHaveBeenCalledWith(
+            expect.objectContaining({ q: 'contrato', mode }),
+            access,
+          );
+        },
+      );
+    });
 
     it('responds 503 when the port rejects with fetch failed', async () => {
       queryStoreMock.search.mockRejectedValueOnce(

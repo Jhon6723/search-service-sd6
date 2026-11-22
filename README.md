@@ -52,6 +52,9 @@ Ver .env.example. Si falta una variable requerida el proceso no arranca.
 | JWKS_COOLDOWN_MS | no | cooldown entre refetch del JWKS remoto (30000) |
 | JWKS_CACHE_MAX_AGE_MS | no | vigencia del caché del JWKS (600000) |
 | SEARCH_DEFAULT_VISIBILITY | no | restricted (defecto) u open; ver Permisos |
+| SEARCH_SEMANTIC_ENABLED | no | false (defecto): activa embeddings reales y mode=semantic/hybrid (ADR-0016) |
+| SEARCH_EMBEDDING_MODEL | no | intfloat/multilingual-e5-small (defecto); cambiarlo exige reindex |
+| SEARCH_EMBEDDING_CACHE_DIR | no | directorio de caché del modelo; en el compose apunta al volumen hf-cache |
 | SEARCH_INDEX_NAME | no | índice de documentos (paperless_documents_v2) |
 | PORT | no | puerto HTTP (3000) |
 | SERVICE_NAME | no | nombre en los logs |
@@ -60,7 +63,7 @@ Ver .env.example. Si falta una variable requerida el proceso no arranca.
 
 ## API de consulta
 
-GET /v1/search: búsqueda full-text BM25 con analizador español y fuzziness AUTO. Parámetros: q, mode (fulltext; semantic y hybrid responden 501 hasta la issue de embeddings), document_type, correspondent, tag, date_from, date_to (ISO 8601), page y page_size (máximo 50). Responde total, page, page_size, took_ms e items con score y highlights con marcas mark.
+GET /v1/search: búsqueda full-text BM25 con analizador español y fuzziness AUTO. Parámetros: q, mode (fulltext, semantic o hybrid; los dos últimos exigen SEARCH_SEMANTIC_ENABLED=true, ver más abajo), document_type, correspondent, tag, date_from, date_to (ISO 8601), page y page_size (máximo 50). Responde total, page, page_size, took_ms e items con score y highlights con marcas mark.
 
 GET /v1/suggest: autocompletado por prefijo (mínimo 2 caracteres, limit máximo 20) sobre el campo completion title_suggest.
 
@@ -70,6 +73,16 @@ Los endpoints operativos exigen el scope `search:admin`, distinto del scope `sea
 
 - `POST /v1/events/ocr-completed`: espejo HTTP del contrato (openapi-search-v1.yaml). Ejecuta la misma proyección idempotente que el consumidor AMQP sobre el cuerpo plano ADR-0015. `event_id` es obligatorio y actúa como clave de idempotencia (equivalente al messageId AMQP): una re-entrega con el mismo `event_id` responde 202 `DUPLICATE` sin reindexar. `occurred_at` es opcional (defecto: hora de recepción). Responde 202 `{status: INDEXED|DUPLICATE, document_id, event_id}`.
 - `GET /v1/admin/indexed-documents?date_from&date_to`: IDs indexados en un rango de `created_at` (tope operativo de 10 000 por respuesta; `truncated: true` indica que hay que acotar la ventana). Sin filtro de permisos: es estado operativo del índice, no contenido documental.
+
+### Búsqueda semántica e híbrida (ADR-0016)
+
+Con `SEARCH_SEMANTIC_ENABLED=true` el servicio instancia el `EmbeddingProvider` real (`TransformersEmbeddingProvider`): Transformers.js (runtime ONNX en Node.js) carga `multilingual-e5-small` (384 dimensiones) en CPU del proceso, sin servicios adicionales. El modelo se descarga una vez (~470 MB con fp32); `SEARCH_EMBEDDING_CACHE_DIR` fija dónde se cachea (en el compose, el volumen `hf-cache`; la imagen crea el directorio con propiedad `node` para que el volumen herede los permisos). Sin la variable, Transformers.js v4 cachea dentro de `node_modules`, que no sobrevive a un `npm ci`. La carga es perezosa: el primer embed paga el arranque del runtime.
+
+- **Indexación:** el indexador (y el espejo HTTP) enriquecen cada documento con el embedding de su texto combinado (título + contenido OCR + metadatos) antes del upsert; el vector vive en el campo `embedding` del mapping (dense_vector, 384 dims, cosine).
+- **Consulta:** `mode=semantic` ejecuta knn sobre el vector de la query; `mode=hybrid` combina en la misma petición el query BM25 (multi_match con fuzziness) y el knn con boost 0.6, como validó la PoC. El embedding de la query se calcula con el mismo modelo.
+- **Prefijos E5:** la familia E5 es asimétrica, así que el proveedor prefija los textos con `query: ` (consultas) o `passage: ` (documentos) según el model card de Hugging Face.
+- **Dimensionalidad congelada:** el mapping fija 384 dims al crear el índice; cambiar de modelo exige índice nuevo y reindex vía backfill (ver la sección de reconciliación).
+- **Sin activar:** el comportamiento es el histórico — los documentos se indexan sin vector y `mode=semantic/hybrid` responden 501 `NOT_IMPLEMENTED`.
 
 Errores con cuerpo uniforme de error_code y message, sin trazas internas:
 
@@ -81,7 +94,7 @@ Errores con cuerpo uniforme de error_code y message, sin trazas internas:
 | 401 | INVALID_TOKEN | firma, expiración, issuer, audience o algoritmo inválidos |
 | 401 | INSUFFICIENT_SCOPE | token válido sin el scope requerido (search o search:admin) |
 | 409 | EVENT_IN_PROGRESS | el event_id del espejo HTTP tiene un claim de procesamiento vigente |
-| 501 | NOT_IMPLEMENTED | modo semantic o hybrid |
+| 501 | NOT_IMPLEMENTED | modo semantic/hybrid sin SEARCH_SEMANTIC_ENABLED, u engine distinto de elasticsearch |
 | 503 | SERVICE_UNAVAILABLE | Elasticsearch no responde |
 | 503 | AUTH_UNAVAILABLE | no se pudo obtener el JWKS (fail-closed) |
 
@@ -206,6 +219,14 @@ npm test
 ```
 
 Las suites contra servicios reales son opt-in y se omiten si faltan las variables.
+
+Búsqueda semántica e híbrida con embeddings reales (ADR-0016). Verifica que una consulta por significado en español, sin coincidencia léxica exacta, recupere el documento correcto. Corre con node plano —fuera del sandbox de jest, que cruza realms de `Float32Array` con el runtime ONNX— contra el `dist` compilado y descarga el modelo en la primera corrida:
+
+```
+npm run build
+docker compose up -d elasticsearch
+RUN_SEMANTIC_E2E=1 ELASTICSEARCH_NODE=http://localhost:9200 npm run test:semantic
+```
 
 Elasticsearch real (índice, e2e HTTP con permisos, filtros, paginación, highlights y suggest). Usan un índice propio por ejecución, documentos sintéticos y un JWKS generado en memoria; no requieren Keycloak:
 

@@ -27,6 +27,8 @@ describe('loadSearchConfig', () => {
       jwksCooldownMs: DEFAULT_JWKS_COOLDOWN_MS,
       jwksCacheMaxAgeMs: DEFAULT_JWKS_CACHE_MAX_AGE_MS,
       defaultVisibility: 'restricted',
+      semanticEnabled: false,
+      embeddingModel: 'intfloat/multilingual-e5-small',
     });
   });
 
@@ -37,7 +39,29 @@ describe('loadSearchConfig', () => {
     expect(config.port).toBe(3000);
     expect(config.jwksCooldownMs).toBe(30_000);
     expect(config.jwksCacheMaxAgeMs).toBe(600_000);
+    expect(config.semanticEnabled).toBe(false);
+    expect(config.embeddingModel).toBe('intfloat/multilingual-e5-small');
   });
+
+  it('reads the semantic flags from the environment', () => {
+    const config = loadSearchConfig({
+      ...baseEnv,
+      SEARCH_SEMANTIC_ENABLED: 'true',
+      SEARCH_EMBEDDING_MODEL: 'intfloat/multilingual-e5-base',
+    });
+
+    expect(config.semanticEnabled).toBe(true);
+    expect(config.embeddingModel).toBe('intfloat/multilingual-e5-base');
+  });
+
+  it.each([['yes'], ['1'], ['TRUE ']])(
+    'rejects an invalid SEARCH_SEMANTIC_ENABLED (%p)',
+    (value) => {
+      expect(() =>
+        loadSearchConfig({ ...baseEnv, SEARCH_SEMANTIC_ENABLED: value }),
+      ).toThrow("SEARCH_SEMANTIC_ENABLED must be 'true' or 'false'");
+    },
+  );
 
   it('reads custom JWKS cooldown and cache max age', () => {
     const config = loadSearchConfig({

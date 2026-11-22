@@ -27,6 +27,10 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --chown=node:node docker/healthcheck-api.cjs ./
 
+# Cache del modelo de embeddings (ADR-0016): con propiedad node para que
+# el volumen hf-cache del compose herede los permisos al montarse.
+RUN mkdir -p /home/node/.cache/huggingface && chown -R node:node /home/node/.cache
+
 USER node
 EXPOSE 3000
 

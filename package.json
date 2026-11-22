@@ -11,11 +11,13 @@
     "admin": "node dist/admin/main.js",
     "test": "jest --runInBand",
     "test:cov": "jest --runInBand --coverage",
+    "test:semantic": "node test/semantic.e2e.mjs",
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
     "lint:fix": "eslint \"src/**/*.ts\" \"test/**/*.ts\" --fix",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@nestjs/common": "11.2.9",
     "@nestjs/core": "11.2.9",
     "@nestjs/platform-express": "11.2.9",

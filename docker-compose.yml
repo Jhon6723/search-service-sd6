@@ -62,6 +62,12 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8081/realms/paperless-ocr}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-search-api}
       JWKS_URI: ${JWKS_URI:-http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs}
+      # Búsqueda semántica/híbrida (ADR-0016): descarga multilingual-e5-small
+      # una vez y lo cachea en el volumen hf-cache.
+      SEARCH_SEMANTIC_ENABLED: ${SEARCH_SEMANTIC_ENABLED:-true}
+      SEARCH_EMBEDDING_CACHE_DIR: /home/node/.cache/huggingface
+    volumes:
+      - hf-cache:/home/node/.cache/huggingface
     ports:
       - "3000:3000"
     networks:
@@ -95,10 +101,19 @@ services:
       JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8081/realms/paperless-ocr}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-search-api}
       JWKS_URI: ${JWKS_URI:-http://localhost:8081/realms/paperless-ocr/protocol/openid-connect/certs}
+      # Enriquece cada documento con su embedding antes del upsert (ADR-0016).
+      SEARCH_SEMANTIC_ENABLED: ${SEARCH_SEMANTIC_ENABLED:-true}
+      SEARCH_EMBEDDING_CACHE_DIR: /home/node/.cache/huggingface
+    volumes:
+      - hf-cache:/home/node/.cache/huggingface
 
 volumes:
   es-data:
   rabbitmq-data:
+  # Cache del modelo multilingual-e5-small (~470 MB, una sola descarga);
+  # el directorio se crea con propiedad node en el Dockerfile para que el
+  # volumen herede los permisos al montarse la primera vez.
+  hf-cache:
 
 # Kong Gateway (ocr-service) enruta /v1/search, /v1/suggest y /v1/health
 # hacia search-api por DNS dentro de la red compartida del capstone.

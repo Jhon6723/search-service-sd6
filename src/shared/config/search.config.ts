@@ -5,6 +5,8 @@ export const DEFAULT_INDEX_NAME = 'paperless_documents_v2';
 export const DEFAULT_JWKS_COOLDOWN_MS = 30_000;
 export const DEFAULT_JWKS_CACHE_MAX_AGE_MS = 600_000;
 export const DEFAULT_SEARCH_DEFAULT_VISIBILITY: 'restricted' | 'open' = 'restricted';
+export const DEFAULT_SEMANTIC_ENABLED = false;
+export const DEFAULT_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
 export const MAX_GROUPS_PER_QUERY = 50;
 
 export interface SearchConfig {
@@ -18,6 +20,14 @@ export interface SearchConfig {
   jwksCooldownMs: number;
   jwksCacheMaxAgeMs: number;
   defaultVisibility: 'restricted' | 'open';
+  /**
+   * Activa el EmbeddingProvider real (Transformers.js + e5-small) para
+   * indexar vectores 384 dims y responder mode=semantic/hybrid. Con el
+   * valor por defecto (false) esos modos responden 501 y el indice se
+   * alimenta solo de fulltext (ADR-0016).
+   */
+  semanticEnabled: boolean;
+  embeddingModel: string;
 }
 
 function readPositiveInt(
@@ -80,6 +90,28 @@ function readDefaultVisibility(value: string | undefined): 'restricted' | 'open'
   }
 
   return trimmed;
+}
+
+function readBooleanFlag(
+  name: string,
+  value: string | undefined,
+  fallback: boolean,
+): boolean {
+  const trimmed = value?.trim();
+
+  if (trimmed === undefined || trimmed.length === 0) {
+    return fallback;
+  }
+
+  if (trimmed === 'true') {
+    return true;
+  }
+
+  if (trimmed === 'false') {
+    return false;
+  }
+
+  throw new Error(`${name} must be 'true' or 'false', got '${trimmed}'`);
 }
 
 function readJwksJson(value: string | undefined): string | undefined {
@@ -154,5 +186,14 @@ export function loadSearchConfig(
       DEFAULT_JWKS_CACHE_MAX_AGE_MS,
     ),
     defaultVisibility: readDefaultVisibility(env.SEARCH_DEFAULT_VISIBILITY),
+    semanticEnabled: readBooleanFlag(
+      'SEARCH_SEMANTIC_ENABLED',
+      env.SEARCH_SEMANTIC_ENABLED,
+      DEFAULT_SEMANTIC_ENABLED,
+    ),
+    embeddingModel:
+      env.SEARCH_EMBEDDING_MODEL?.trim() && env.SEARCH_EMBEDDING_MODEL.trim().length > 0
+        ? env.SEARCH_EMBEDDING_MODEL.trim()
+        : DEFAULT_EMBEDDING_MODEL,
   };
 }

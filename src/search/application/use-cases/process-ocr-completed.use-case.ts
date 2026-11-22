@@ -1,6 +1,10 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ClaimInProgressError } from '../errors/claim-in-progress.error';
 import { mapEventToSearchDocument } from '../../domain/mappers/search-document.mapper';
+import {
+  EMBEDDING_PROVIDER,
+  EmbeddingProvider,
+} from '../../domain/ports/embedding-provider.port';
 import {
   SEARCH_INDEX_STORE,
   SearchIndexStore,
@@ -30,13 +34,19 @@ export class ProcessOcrCompletedUseCase {
     private readonly indexStore: SearchIndexStore,
     @Inject(PROCESSED_EVENT_STORE)
     private readonly processedEventStore: ProcessedEventStore,
+    @Optional()
+    @Inject(EMBEDDING_PROVIDER)
+    private readonly embeddingProvider?: EmbeddingProvider,
   ) {}
 
   async execute(
     event: OcrCompletedEvent,
     context: OcrCompletedProcessingContext,
   ): Promise<OcrCompletedProcessingResult> {
-    const document = mapEventToSearchDocument(event);
+    const document = await mapEventToSearchDocument(
+      event,
+      this.embeddingProvider,
+    );
 
     const claim = await this.processedEventStore.tryClaim(context.messageId);
 
