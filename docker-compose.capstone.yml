@@ -1,0 +1,18 @@
+# Usar con docker-compose.yml cuando el stack de OCR ya está levantado.
+# Arrancar explícitamente search-api y search-indexer para usar el broker de OCR.
+services:
+  search-api:
+    ports: !reset []
+    environment:
+      JWKS_URI: ${JWKS_URI:-http://keycloak:8080/realms/paperless-ocr/protocol/openid-connect/certs}
+
+  search-indexer:
+    depends_on: !override
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      JWKS_URI: ${JWKS_URI:-http://keycloak:8080/realms/paperless-ocr/protocol/openid-connect/certs}
+      RABBITMQ_URL: ${CAPSTONE_SEARCH_RABBITMQ_URL:-amqp://ocr:ocr_dev_pass@ocr-rabbitmq:5672}
+    networks:
+      default:
+      capstone:
