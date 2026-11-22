@@ -22,6 +22,8 @@ function buildConfig(overrides: Partial<SearchConfig> = {}): SearchConfig {
     jwksCooldownMs: 0,
     jwksCacheMaxAgeMs: 0,
     defaultVisibility: 'restricted',
+    semanticEnabled: false,
+    embeddingModel: 'intfloat/multilingual-e5-small',
     ...overrides,
   };
 }

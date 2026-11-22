@@ -5,14 +5,15 @@ import { OcrCompletedEvent, SearchDocumentRecord } from '../types/search.types';
  * Traduce el evento del contrato OcrCompleted al documento indexable.
  * El bloque metadata del payload es best-effort (ADR-0015): los campos
  * ausentes quedan como cadena vacia o arreglo vacio y el documento sigue
- * siendo indexable por su texto. El embedding es opcional y lo aporta un
- * EmbeddingProvider: hasta la issue de embeddings (search-service#6) el
- * documento puede indexarse sin vector y el campo queda ausente.
+ * siendo indexable por su texto. Cuando hay EmbeddingProvider configurado
+ * (search-service#6, ADR-0016) el documento se enriquece con su vector
+ * 384 dims calculado localmente; sin proveedor el campo queda ausente y
+ * el indice solo sirve fulltext.
  */
-export function mapEventToSearchDocument(
+export async function mapEventToSearchDocument(
   event: OcrCompletedEvent,
   embeddingProvider?: EmbeddingProvider,
-): SearchDocumentRecord {
+): Promise<SearchDocumentRecord> {
   const { payload } = event;
   const metadata = payload.metadata ?? {};
   const title = metadata.title ?? '';
@@ -21,7 +22,9 @@ export function mapEventToSearchDocument(
   const tags = metadata.tags ?? [];
 
   const combinedText = `${title} ${payload.text} ${correspondent} ${tags.join(' ')}`;
-  const embedding = embeddingProvider?.embed(combinedText);
+  const embedding = embeddingProvider
+    ? await embeddingProvider.embed(combinedText, 'passage')
+    : undefined;
 
   return {
     document_id: payload.external_reference,

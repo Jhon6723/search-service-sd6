@@ -1,7 +1,9 @@
 import {
   Controller,
   Get,
+  Inject,
   NotImplementedException,
+  Optional,
   Query,
   Req,
   Res,
@@ -12,6 +14,10 @@ import { Response } from 'express';
 import { runWithLogContext } from '../../shared/logging/log-context';
 import { SearchDocumentsUseCase } from '../application/use-cases/search-documents.use-case';
 import { SuggestDocumentsUseCase } from '../application/use-cases/suggest-documents.use-case';
+import {
+  EMBEDDING_PROVIDER,
+  EmbeddingProvider,
+} from '../domain/ports/embedding-provider.port';
 import {
   SearchResponseDto,
   SuggestResponseDto,
@@ -35,6 +41,9 @@ export class SearchController {
   constructor(
     private readonly searchDocuments: SearchDocumentsUseCase,
     private readonly suggestDocuments: SuggestDocumentsUseCase,
+    @Optional()
+    @Inject(EMBEDDING_PROVIDER)
+    private readonly embeddingProvider?: EmbeddingProvider,
   ) {}
 
   @Get('search')
@@ -49,10 +58,13 @@ export class SearchController {
     return runWithLogContext({ correlationId }, () => {
       const parsed = parseSearchQuery(query);
 
-      if (parsed.params.mode !== 'fulltext') {
+      if (
+        parsed.params.mode !== 'fulltext' &&
+        this.embeddingProvider === undefined
+      ) {
         throw new NotImplementedException({
           error_code: 'NOT_IMPLEMENTED',
-          message: `Search mode '${parsed.params.mode}' is not implemented`,
+          message: `Search mode '${parsed.params.mode}' requires a configured embedding provider (SEARCH_SEMANTIC_ENABLED=true)`,
         });
       }
 

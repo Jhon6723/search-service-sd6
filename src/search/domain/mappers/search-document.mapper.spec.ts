@@ -29,8 +29,8 @@ const event: OcrCompletedEvent = {
 };
 
 describe('mapEventToSearchDocument', () => {
-  it('maps the event payload and metadata to an indexable record', () => {
-    const record = mapEventToSearchDocument(event);
+  it('maps the event payload and metadata to an indexable record', async () => {
+    const record = await mapEventToSearchDocument(event);
 
     expect(record.document_id).toBe('doc-42');
     expect(record.job_id).toBe('job-1');
@@ -53,7 +53,7 @@ describe('mapEventToSearchDocument', () => {
     expect(record.embedding).toBeUndefined();
   });
 
-  it('indexes a minimal event when the metadata block is absent', () => {
+  it('indexes a minimal event when the metadata block is absent', async () => {
     const minimal: OcrCompletedEvent = {
       ...event,
       payload: {
@@ -66,7 +66,7 @@ describe('mapEventToSearchDocument', () => {
       },
     };
 
-    const record = mapEventToSearchDocument(minimal);
+    const record = await mapEventToSearchDocument(minimal);
 
     expect(record.document_id).toBe('doc-9');
     expect(record.title).toBe('');
@@ -77,11 +77,14 @@ describe('mapEventToSearchDocument', () => {
     expect(record.created_at).toBe('2026-11-20T00:00:00Z');
   });
 
-  it('includes the embedding when a provider is given', () => {
-    const record = mapEventToSearchDocument(event, {
-      embed: () => [0.1, 0.2],
-    });
+  it('embeds the combined text as a passage when a provider is given', async () => {
+    const embed = jest.fn().mockResolvedValue([0.1, 0.2]);
+    const record = await mapEventToSearchDocument(event, { embed });
 
+    expect(embed).toHaveBeenCalledWith(
+      'Factura EPM pago de energia electrica EPM hogar servicios',
+      'passage',
+    );
     expect(record.embedding).toEqual([0.1, 0.2]);
   });
 });

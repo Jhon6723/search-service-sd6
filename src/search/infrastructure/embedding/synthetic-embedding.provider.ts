@@ -9,7 +9,7 @@ export const SYNTHETIC_EMBEDDING_DIMS = 16;
  * la issue search-service#6 cablee multilingual-e5-small (384 dims).
  */
 export class SyntheticEmbeddingProvider implements EmbeddingProvider {
-  embed(text: string): number[] {
+  async embed(text: string): Promise<number[]> {
     const vec = new Array<number>(SYNTHETIC_EMBEDDING_DIMS).fill(0);
     const tokens = text
       .toLowerCase()
