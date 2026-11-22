@@ -1,7 +1,7 @@
 # ==========================================
 # Etapa 1: Build (instalacion y compilacion)
 # ==========================================
-FROM node:20.19.5-alpine AS builder
+FROM node:20.19.5-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -16,7 +16,7 @@ RUN npm run build
 # ==========================================
 # Etapa 2: Produccion (imagen minima, usuario no root)
 # ==========================================
-FROM node:20.19.5-alpine AS production
+FROM node:20.19.5-bookworm-slim AS production
 
 ENV NODE_ENV=production
 WORKDIR /app
