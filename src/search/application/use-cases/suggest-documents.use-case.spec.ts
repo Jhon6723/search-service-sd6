@@ -14,6 +14,7 @@ describe('SuggestDocumentsUseCase', () => {
     const store: SearchQueryStore = {
       search: jest.fn(),
       suggest: jest.fn().mockResolvedValue(response),
+      listIndexedIds: jest.fn(),
     };
     const useCase = new SuggestDocumentsUseCase(store);
 

@@ -298,10 +298,16 @@ describeIfE2E('Indexer end-to-end (opt-in)', () => {
 
     const search = await waitFor(
       async () => {
-        const result = await adapter.search({
-          q: 'factura',
-          mode: 'fulltext',
-        });
+        // Identidad del dueño del fixture (owner_user_id 7): con la
+        // politica restricted por defecto, sin contexto de acceso el
+        // filtro de permisos no deja ver ningun documento.
+        const result = await adapter.search(
+          {
+            q: 'factura',
+            mode: 'fulltext',
+          },
+          { userId: 7, groups: [] },
+        );
         return result.total >= 1 ? result : null;
       },
       'the document to become searchable',

@@ -1,17 +1,11 @@
 import { Module } from '@nestjs/common';
-import { PROCESSED_EVENT_STORE } from '../search/application/ports/processed-event-store.port';
 import { ProcessOcrCompletedUseCase } from '../search/application/use-cases/process-ocr-completed.use-case';
-import {
-  ElasticsearchProcessedEventStore,
-  processedEventsIndexName,
-} from '../search/infrastructure/elasticsearch/elasticsearch-processed-event.store';
 import { SearchModule } from '../search/search.module';
 import {
   INDEXING_CONFIG,
   IndexingConfig,
   loadIndexingConfig,
 } from '../shared/config/indexing.config';
-import { SEARCH_CONFIG, SearchConfig } from '../shared/config/search.config';
 import {
   RABBITMQ_CONFIG,
   RabbitMqConfig,
@@ -24,8 +18,8 @@ import { AmqpRetryPublisher } from './infrastructure/amqp/amqp-retry.publisher';
 
 /**
  * Entrypoint del indexador. Importar SearchModule asegura el indice al
- * boot y deja SEARCH_INDEX_STORE disponible para el consumidor AMQP de
- * la cola search.indexing (search-service#3).
+ * boot y provee SEARCH_INDEX_STORE y PROCESSED_EVENT_STORE para el
+ * consumidor AMQP de la cola search.indexing (search-service#3).
  */
 @Module({
   imports: [SearchModule],
@@ -55,15 +49,6 @@ import { AmqpRetryPublisher } from './infrastructure/amqp/amqp-retry.publisher';
           new JsonLogger('search-indexer-amqp'),
         ),
       inject: [RABBITMQ_CONFIG],
-    },
-    {
-      provide: PROCESSED_EVENT_STORE,
-      useFactory: (config: SearchConfig) =>
-        new ElasticsearchProcessedEventStore(
-          config.elasticsearchNode,
-          processedEventsIndexName(config.indexName),
-        ),
-      inject: [SEARCH_CONFIG],
     },
     ProcessOcrCompletedUseCase,
     {

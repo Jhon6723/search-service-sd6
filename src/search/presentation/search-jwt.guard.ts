@@ -5,9 +5,11 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  Optional,
 } from '@nestjs/common';
 import { Request } from 'express';
 import {
+  SEARCH_ADMIN_SCOPE,
   SEARCH_SCOPE,
   TOKEN_VERIFIER,
   TokenVerifier,
@@ -23,6 +25,8 @@ export class SearchJwtGuard implements CanActivate {
   constructor(
     @Inject(TOKEN_VERIFIER)
     private readonly verifier: TokenVerifier,
+    @Optional()
+    private readonly requiredScope: string = SEARCH_SCOPE,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -43,11 +47,11 @@ export class SearchJwtGuard implements CanActivate {
 
     const identity: VerifiedIdentity = await this.verifier.verify(token);
 
-    if (!identity.scopes.includes(SEARCH_SCOPE)) {
+    if (!identity.scopes.includes(this.requiredScope)) {
       throw new HttpException(
         {
           error_code: 'INSUFFICIENT_SCOPE',
-          message: `The '${SEARCH_SCOPE}' scope is required`,
+          message: `The '${this.requiredScope}' scope is required`,
         },
         HttpStatus.UNAUTHORIZED,
       );
@@ -55,5 +59,21 @@ export class SearchJwtGuard implements CanActivate {
 
     request.authIdentity = identity;
     return true;
+  }
+}
+
+/**
+ * Guard de los endpoints administrativos: exige el scope search:admin
+ * (reindexacion y reconciliacion), distinto del scope search de la API
+ * de consulta. Subclase con token propio para que cada modulo resuelva
+ * su instancia sin ambiguedad.
+ */
+@Injectable()
+export class SearchAdminJwtGuard extends SearchJwtGuard {
+  constructor(
+    @Inject(TOKEN_VERIFIER)
+    verifier: TokenVerifier,
+  ) {
+    super(verifier, SEARCH_ADMIN_SCOPE);
   }
 }
