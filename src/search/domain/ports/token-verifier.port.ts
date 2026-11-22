@@ -16,6 +16,14 @@ export interface VerifiedIdentity {
 
 export const SEARCH_SCOPE = 'search';
 
+/**
+ * Scope de los endpoints administrativos (espejo HTTP de eventos,
+ * consultas de reconciliacion y futuros comandos operativos). Es
+ * deliberadamente distinto del scope de consulta para que un token de
+ * usuario final con scope search nunca pueda disparar reindexaciones.
+ */
+export const SEARCH_ADMIN_SCOPE = 'search:admin';
+
 export interface TokenVerifier {
   verify(token: string): Promise<VerifiedIdentity>;
 }

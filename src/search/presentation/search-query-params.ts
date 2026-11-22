@@ -106,7 +106,7 @@ function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-function readDate(raw: RawQueryParams, name: string): string | undefined {
+export function readDate(raw: RawQueryParams, name: string): string | undefined {
   const value = readOptionalString(raw, name);
 
   if (value === undefined) {

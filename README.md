@@ -15,7 +15,8 @@ Arquitectura limpia de cuatro capas, homóloga a ocr-service (precedente ADR-000
 Dos entrypoints:
 
 - API de consulta: src/main.ts levanta el HTTP de NestJS con la API de búsqueda protegida por JWT.
-- Indexador: src/indexer/main.ts levanta un application context que consumirá la cola search.indexing (el consumidor AMQP llega en search-service#3).
+- Indexador: src/indexer/main.ts levanta un application context con el consumidor AMQP de la cola search.indexing.
+- Administración: src/admin/main.ts ejecuta comandos operativos one-off (list-dlq/redrive-dlq) vía `npm run admin --`, homólogo a ocr-service.
 
 ## Contrato OcrCompleted
 
@@ -63,14 +64,23 @@ GET /v1/search: búsqueda full-text BM25 con analizador español y fuzziness AUT
 
 GET /v1/suggest: autocompletado por prefijo (mínimo 2 caracteres, limit máximo 20) sobre el campo completion title_suggest.
 
+### API administrativa (scope search:admin)
+
+Los endpoints operativos exigen el scope `search:admin`, distinto del scope `search` de consulta: se habilitan con un client de servicio en el realm de Keycloak (12FA, sin modo que lo omita) y nunca con un token de usuario final.
+
+- `POST /v1/events/ocr-completed`: espejo HTTP del contrato (openapi-search-v1.yaml). Ejecuta la misma proyección idempotente que el consumidor AMQP sobre el cuerpo plano ADR-0015. `event_id` es obligatorio y actúa como clave de idempotencia (equivalente al messageId AMQP): una re-entrega con el mismo `event_id` responde 202 `DUPLICATE` sin reindexar. `occurred_at` es opcional (defecto: hora de recepción). Responde 202 `{status: INDEXED|DUPLICATE, document_id, event_id}`.
+- `GET /v1/admin/indexed-documents?date_from&date_to`: IDs indexados en un rango de `created_at` (tope operativo de 10 000 por respuesta; `truncated: true` indica que hay que acotar la ventana). Sin filtro de permisos: es estado operativo del índice, no contenido documental.
+
 Errores con cuerpo uniforme de error_code y message, sin trazas internas:
 
 | Estado | error_code | Cuándo |
 | --- | --- | --- |
 | 400 | INVALID_* / BAD_REQUEST | parámetros inválidos |
+| 400 | INVALID_EVENT | cuerpo del evento OcrCompleted inválido en el espejo HTTP |
 | 401 | UNAUTHORIZED | sin header Authorization o esquema distinto de Bearer |
 | 401 | INVALID_TOKEN | firma, expiración, issuer, audience o algoritmo inválidos |
-| 401 | INSUFFICIENT_SCOPE | token válido sin el scope search |
+| 401 | INSUFFICIENT_SCOPE | token válido sin el scope requerido (search o search:admin) |
+| 409 | EVENT_IN_PROGRESS | el event_id del espejo HTTP tiene un claim de procesamiento vigente |
 | 501 | NOT_IMPLEMENTED | modo semantic o hybrid |
 | 503 | SERVICE_UNAVAILABLE | Elasticsearch no responde |
 | 503 | AUTH_UNAVAILABLE | no se pudo obtener el JWKS (fail-closed) |
@@ -114,6 +124,57 @@ El cambio del mapping de title_suggest (contexto access) no se puede aplicar sob
 - Una vez verificado v2, el índice v1 y su índice de eventos procesados se pueden eliminar manualmente.
 - Todos los entrypoints deben apuntar al mismo SEARCH_INDEX_NAME.
 
+## Reconciliación y reindexación (plan 6.3)
+
+El índice es una vista materializada (soft state, BASE): cualquier divergencia frente a los trabajos SUCCEEDED registrados en `outbox_message` de ocr-service (fuente de verdad) se corrige reproduciendo eventos, nunca escribiendo el índice a mano. Vía decidida y documentada: **espejo HTTP + script de re-emisión en ocr-service** (la alternativa de consumidor dedicado se descarta: duplicaría infraestructura AMQP, mientras el espejo ya está en el contrato, reutiliza la validación y el pipeline del consumidor y es verificable de punta a punta).
+
+Los tres mecanismos del plan (poc-busqueda-cap-evaluacion.md 6.3):
+
+1. **Reentrega automática ante caídas transitorias**: los eventos quedan persistidos en la quorum queue `search.indexing`; al recuperarse, el consumidor procesa la cola acumulada. No requiere acción operativa.
+2. **Reproceso de la DLQ**: `list-dlq` / `redrive-dlq` (abajo).
+3. **Backfill y reconciliación por ventana temporal**: `reemit-search-events` / `reconcile-search` en ocr-service (documentados en el README de ocr-service).
+
+### Backfill / reconstrucción desde cero
+
+1. Borrar **ambos** índices (si el índice de eventos procesados sobrevive, el backfill se omite como `DUPLICATE` y el índice queda vacío):
+
+   ```
+   curl -X DELETE $ELASTICSEARCH_NODE/$SEARCH_INDEX_NAME
+   curl -X DELETE $ELASTICSEARCH_NODE/${SEARCH_INDEX_NAME}_processed_events
+   ```
+
+   El índice se recrea solo en el siguiente `ensureIndex` (boot o readiness).
+
+2. Reemitir desde ocr-service (reconstruye el cuerpo ADR-0015 desde `ocr_job` y reutiliza el `event_id` del outbox):
+
+   ```
+   npm run admin -- reemit-search-events            # completo
+   npm run admin -- reemit-search-events --date-from 2026-11-01T00:00:00.000Z --date-to 2026-11-21T00:00:00.000Z
+   ```
+
+3. Verificar convergencia: el resumen del script (`scanned`, `indexed`, `duplicates`, `failed`, `skipped`) y el conteo del índice (`GET /v1/admin/indexed-documents` o `_count`) deben coincidir con los SUCCEEDED de la ventana.
+
+### Reconciliación por ventana temporal
+
+```
+npm run admin -- reconcile-search --date-from <ISO> --date-to <ISO>   # re-emite los faltantes
+npm run admin -- reconcile-search --date-from <ISO> --dry-run         # solo reporta
+```
+
+Compara los `external_reference` SUCCEEDED de la ventana contra `GET /v1/admin/indexed-documents` y re-emite solo los faltantes por el espejo HTTP. Es idempotente y apto para programarse como job periódico (por ejemplo cada hora sobre las últimas 24 h). El script aborta si la ventana indexada llega truncada al tope operativo.
+
+### Reproceso de la DLQ de indexación
+
+Homólogo a los comandos admin de ocr-service (12FA Factor XII, proceso one-off):
+
+```
+npm run admin -- list-dlq [--limit N]     # inspecciona search.indexing.dlq sin consumirla
+# ... corregir la causa raíz (logs del indexador; los mensajes conservan job_id) ...
+npm run admin -- redrive-dlq [--limit N]  # reencola hacia search.indexing.retry.queue
+```
+
+`redrive-dlq` publica en la cola de retry inicial con `x-attempt: 1`: tras el TTL de 5 s el mensaje reingresa a `search.indexing` con el presupuesto completo de reintentos. Si el fallo era permanente y la causa no se corrigió, el mensaje regresa a la DLQ sin pérdida.
+
 ## Comandos
 
 ```
@@ -123,7 +184,8 @@ npm run build
 npm run lint
 npm test
 npm run start:api       # API en PORT (GET /v1/health, GET /v1/health/ready)
-npm run start:indexer   # indexador (contexto Nest, consumer en #3)
+npm run start:indexer   # indexador AMQP (cola search.indexing)
+npm run admin -- <cmd>  # comandos operativos (list-dlq, redrive-dlq)
 ```
 
 ## Entorno local con Docker Compose

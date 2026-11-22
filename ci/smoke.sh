@@ -5,11 +5,12 @@ set -eu
 
 docker pull "$CANDIDATE_IMAGE"
 
-# La imagen multi-stage debe contener ambos entrypoints (API e indexador).
+# La imagen multi-stage debe contener los entrypoints (API, indexador y admin).
 docker run --rm --entrypoint sh "$CANDIDATE_IMAGE" -c '
   node --version &&
   test -f dist/main.js &&
   test -f dist/indexer/main.js &&
+  test -f dist/admin/main.js &&
   test -f healthcheck-api.cjs
 '
 

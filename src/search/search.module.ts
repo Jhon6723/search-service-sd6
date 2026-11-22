@@ -11,7 +11,12 @@ import {
   EMBEDDING_PROVIDER,
   EmbeddingProvider,
 } from './domain/ports/embedding-provider.port';
+import { PROCESSED_EVENT_STORE } from './application/ports/processed-event-store.port';
 import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elasticsearch-search.adapter';
+import {
+  ElasticsearchProcessedEventStore,
+  processedEventsIndexName,
+} from './infrastructure/elasticsearch/elasticsearch-processed-event.store';
 
 @Module({
   providers: [
@@ -41,8 +46,17 @@ import { ElasticsearchSearchAdapter } from './infrastructure/elasticsearch/elast
       provide: SEARCH_QUERY_STORE,
       useExisting: ElasticsearchSearchAdapter,
     },
+    {
+      provide: PROCESSED_EVENT_STORE,
+      useFactory: (config: SearchConfig) =>
+        new ElasticsearchProcessedEventStore(
+          config.elasticsearchNode,
+          processedEventsIndexName(config.indexName),
+        ),
+      inject: [SEARCH_CONFIG],
+    },
   ],
-  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, SEARCH_QUERY_STORE, ElasticsearchSearchAdapter],
+  exports: [SEARCH_CONFIG, SEARCH_INDEX_STORE, SEARCH_QUERY_STORE, PROCESSED_EVENT_STORE, ElasticsearchSearchAdapter],
 })
 export class SearchModule implements OnModuleInit {
   constructor(

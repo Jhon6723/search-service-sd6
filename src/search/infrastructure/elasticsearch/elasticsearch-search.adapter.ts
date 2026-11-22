@@ -1,8 +1,12 @@
 import { EmbeddingProvider } from '../../domain/ports/embedding-provider.port';
 import { SearchIndexStore } from '../../domain/ports/search-index-store.port';
 import { ElasticsearchRequestError } from './elasticsearch.error';
-import { SearchQueryStore } from '../../domain/ports/search-query-store.port';
-import { SearchAccessContext } from '../../domain/ports/search-query-store.port';
+import {
+  IndexedDocumentsResult,
+  IndexedDocumentsWindow,
+  SearchQueryStore,
+  SearchAccessContext,
+} from '../../domain/ports/search-query-store.port';
 import {
   buildPermissionFilter,
   buildSuggestContexts,
@@ -23,6 +27,14 @@ import {
  * indice ya con 384 evita reindexar cuando llegue.
  */
 export const EMBEDDING_DIMS = 384;
+
+/**
+ * Tope operativo de IDs por respuesta de reconciliacion y tamano de
+ * pagina con search_after (ventana tipica de 24 h, mucho menor que el
+ * tope; si se alcanza, la respuesta llega truncated=true).
+ */
+export const MAX_INDEXED_IDS_PER_RESPONSE = 10_000;
+export const INDEXED_IDS_PAGE_SIZE = 5_000;
 
 /**
  * Adaptador Elasticsearch detras del puerto SearchIndexStore, portado
@@ -211,6 +223,79 @@ export class ElasticsearchSearchAdapter
       `/${this.indexName}/_count`,
     );
     return res.count;
+  }
+
+  /**
+   * IDs de documentos indexados en una ventana de created_at, para la
+   * reconciliacion por ventana temporal (comparacion contra los trabajos
+   * SUCCEEDED de ocr-service). Sin filtro de permisos: es un endpoint
+   * administrativo con scope search:admin.
+   */
+  async listIndexedIds(
+    window: IndexedDocumentsWindow,
+  ): Promise<IndexedDocumentsResult> {
+    const filterClauses: Record<string, unknown>[] = [];
+
+    if (window.dateFrom || window.dateTo) {
+      const range: Record<string, string> = {};
+      if (window.dateFrom) range.gte = window.dateFrom;
+      if (window.dateTo) range.lte = window.dateTo;
+      filterClauses.push({ range: { created_at: range } });
+    }
+
+    const documentIds: string[] = [];
+    let searchAfter: unknown[] | undefined;
+    let total = 0;
+
+    while (documentIds.length < MAX_INDEXED_IDS_PER_RESPONSE) {
+      const size = Math.min(
+        INDEXED_IDS_PAGE_SIZE,
+        MAX_INDEXED_IDS_PER_RESPONSE - documentIds.length,
+      );
+
+      const res = await this.request<{
+        hits?: {
+          total?: { value: number };
+          hits?: Array<{ _id: string; sort?: unknown[] }>;
+        };
+      }>(`/${this.indexName}/_search`, {
+        method: 'POST',
+        body: JSON.stringify({
+          size,
+          _source: false,
+          track_total_hits: true,
+          sort: [{ document_id: 'asc' }],
+          ...(searchAfter ? { search_after: searchAfter } : {}),
+          query:
+            filterClauses.length > 0
+              ? { bool: { filter: filterClauses } }
+              : { match_all: {} },
+        }),
+      });
+
+      total = res.hits?.total?.value ?? documentIds.length;
+      const hits = res.hits?.hits ?? [];
+
+      for (const hit of hits) {
+        documentIds.push(hit._id);
+      }
+
+      if (documentIds.length >= total || hits.length < size) {
+        break;
+      }
+
+      searchAfter = hits[hits.length - 1]?.sort;
+
+      if (searchAfter === undefined) {
+        break;
+      }
+    }
+
+    return {
+      total,
+      document_ids: documentIds,
+      truncated: documentIds.length < total,
+    };
   }
 
   async search(
