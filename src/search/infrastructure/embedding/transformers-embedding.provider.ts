@@ -2,7 +2,8 @@ import {
   EmbeddingKind,
   EmbeddingProvider,
 } from '../../domain/ports/embedding-provider.port';
-
+import { embeddingDuration } from '../../../shared/observability/embedding-metrics';
+import { trace } from '@opentelemetry/api';
 /**
  * Dimensiones del modelo multilingual-e5-small (ADR-0016). El mapping del
  * indice se crea con esta dimensionalidad; cambiar de modelo exige indice
@@ -60,20 +61,37 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
     const extractor = await this.getExtractor();
     const prefixed = `${kind === 'query' ? 'query' : 'passage'}: ${text}`;
 
-    const output = await extractor(prefixed, {
-      pooling: 'mean',
-      normalize: true,
-    });
-
-    const vector = Array.from(output.data);
-
-    if (vector.length !== E5_EMBEDDING_DIMS) {
-      throw new Error(
-        `Embedding dimension mismatch: model returned ${vector.length}, expected ${E5_EMBEDDING_DIMS}`,
+    const stopTimer = embeddingDuration.startTimer({ kind });
+    try {
+      const output = await trace.getTracer('search').startActiveSpan(
+        'search.embedding.generate',
+        { attributes: { 'embedding.kind': kind } },
+        async (span) => {
+          try {
+            return await extractor(prefixed, {
+              pooling: 'mean',
+              normalize: true,
+            });
+          } finally {
+            span.end();
+          }
+        },
       );
-    }
 
-    return vector;
+      const vector = Array.from(output.data);
+
+      if (vector.length !== E5_EMBEDDING_DIMS) {
+        throw new Error(
+          `Embedding dimension mismatch: model returned ${vector.length}, expected ${E5_EMBEDDING_DIMS}`,
+        );
+      }
+
+      stopTimer({ outcome: 'success' });
+      return vector;
+    } catch (error) {
+      stopTimer({ outcome: 'error' });
+      throw error;
+    }
   }
 
   private getExtractor(): Promise<FeatureExtractionPipeline> {

@@ -9,6 +9,10 @@ import {
 } from './amqp-consumer.service';
 import { ATTEMPT_HEADER } from './amqp-retry.publisher';
 import type { AmqpRetryPublisher } from './amqp-retry.publisher';
+import {
+  indexingEvents,
+  indexingRetries,
+} from '../../../shared/observability/indexer-metrics';
 
 interface ChannelMock {
   prefetch: jest.Mock;
@@ -167,6 +171,18 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+async function readCounter(
+  counter: typeof indexingEvents | typeof indexingRetries,
+  label: 'outcome' | 'queue',
+  value: string,
+): Promise<number> {
+  const { values } = await counter.get();
+  const sample = values.find(({ labels }) =>
+    Object.entries(labels).some(([key, labelValue]) => key === label && labelValue === value),
+  );
+  return sample?.value ?? 0;
+}
+
 describe('AmqpConsumerService', () => {
   let channel: ChannelMock;
   let connectionService: ConnectionServiceMock;
@@ -321,7 +337,9 @@ describe('AmqpConsumerService', () => {
     });
     const message = createMessage();
 
+    const before = await readCounter(indexingEvents, 'outcome', 'duplicate');
     await deliver(message);
+    expect(await readCounter(indexingEvents, 'outcome', 'duplicate')).toBe(before + 1);
 
     expect(channel.ack).toHaveBeenCalledWith(message);
     expect(retryPublisher.publishRetry).not.toHaveBeenCalled();
@@ -395,7 +413,9 @@ describe('AmqpConsumerService', () => {
     processor.execute.mockRejectedValue(new Error('fetch failed'));
     const message = createMessage({ attempt: 1 });
 
+    const before = await readCounter(indexingRetries, 'queue', 'search.indexing.retry.queue');
     await deliver(message);
+    expect(await readCounter(indexingRetries, 'queue', 'search.indexing.retry.queue')).toBe(before + 1);
 
     expect(retryPublisher.publishRetry).toHaveBeenCalledWith(
       message,
@@ -437,7 +457,9 @@ describe('AmqpConsumerService', () => {
     );
     const message = createMessage();
 
+    const before = await readCounter(indexingEvents, 'outcome', 'dead_lettered');
     await deliver(message);
+    expect(await readCounter(indexingEvents, 'outcome', 'dead_lettered')).toBe(before + 1);
 
     expect(channel.nack).toHaveBeenCalledWith(message, false, false);
     expect(retryPublisher.publishRetry).not.toHaveBeenCalled();

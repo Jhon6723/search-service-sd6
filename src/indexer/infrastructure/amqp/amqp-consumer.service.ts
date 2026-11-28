@@ -19,6 +19,12 @@ import {
 import { parseOcrCompletedMessage } from './ocr-completed.validator';
 import { PoisonMessageError } from './poison-message.error';
 import { classifyProcessingError } from './processing-error-classifier';
+import {
+  indexingEvents,
+  indexingRetries,
+} from '../../../shared/observability/indexer-metrics';
+import { runWithLogContext } from '../../../shared/logging/log-context';
+import { propagation, ROOT_CONTEXT, SpanKind, trace } from '@opentelemetry/api';
 
 export const CONSUMER_PREFETCH = 1;
 
@@ -131,6 +137,43 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+        const carrier: Record<string, string> = {};
+
+    for (const key of ['traceparent', 'tracestate']) {
+      const value: unknown = message.properties.headers?.[key];
+      if (typeof value === 'string') {
+        carrier[key] = value;
+      }
+    }
+
+    const parent = propagation.extract(ROOT_CONTEXT, carrier);
+
+    await trace.getTracer('search-indexer').startActiveSpan(
+      'OcrCompleted process',
+      { kind: SpanKind.CONSUMER },
+      parent,
+      async (span) => {
+        try {
+          await runWithLogContext(
+            {
+              correlationId: parsed.event.correlation_id,
+              jobId: parsed.event.payload.job_id,
+            },
+            () => this.processValidatedMessage(message, parsed, attempt),
+          );
+        } finally {
+          span.end();
+        }
+      },
+    );
+  }
+
+  private async processValidatedMessage(
+    message: amqp.ConsumeMessage,
+    parsed: ReturnType<typeof parseOcrCompletedMessage>,
+    attempt: number,
+  ): Promise<void> {
+
     if (attempt > this.maxAttempts) {
       this.logger.warn(
         `OcrCompleted message ${parsed.messageId} exceeded max attempts (${attempt}/${this.maxAttempts}); sending to DLQ`,
@@ -144,6 +187,7 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
       const result = await this.processOcrCompleted.execute(parsed.event, {
         messageId: parsed.messageId,
       });
+      indexingEvents.inc({ outcome: result.status });
       this.acknowledge(message);
       this.logger.log(
         `OcrCompleted message ${parsed.messageId} ${result.status}; acknowledged (attempt ${attempt}/${this.maxAttempts})`,
@@ -189,6 +233,7 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    indexingRetries.inc({ queue: retryQueue.queue });
     this.acknowledge(message);
     this.logger.log(
       `Transient error processing OcrCompleted message ${parsed.messageId}; retry ${attempt + 1}/${this.maxAttempts} scheduled in ${retryQueue.queue} with TTL ${retryQueue.ttlMs} ms`,
@@ -229,6 +274,7 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
   private nackPermanently(message: amqp.ConsumeMessage): void {
     try {
       this.connectionService.getChannel().nack(message, false, false);
+      indexingEvents.inc({ outcome: 'dead_lettered' });
     } catch (error) {
       this.logger.error(
         `Failed to nack AMQP message: ${this.describeError(error)}`,
