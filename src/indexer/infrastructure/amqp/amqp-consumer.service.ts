@@ -137,7 +137,7 @@ export class AmqpConsumerService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-        const carrier: Record<string, string> = {};
+    const carrier: Record<string, string> = {};
 
     for (const key of ['traceparent', 'tracestate']) {
       const value: unknown = message.properties.headers?.[key];

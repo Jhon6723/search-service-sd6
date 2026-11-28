@@ -2,7 +2,6 @@ import { loadSearchConfig } from './shared/config/search.config';
 import { JsonLogger } from './shared/logging/json.logger';
 import { registerHttpMetrics } from './shared/observability/http-metrics';
 import './shared/observability/search-api-tracing';
-import './shared/observability/search-api-tracing';
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
