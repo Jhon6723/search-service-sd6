@@ -66,6 +66,7 @@ services:
       # una vez y lo cachea en el volumen hf-cache.
       SEARCH_SEMANTIC_ENABLED: ${SEARCH_SEMANTIC_ENABLED:-true}
       SEARCH_EMBEDDING_CACHE_DIR: /home/node/.cache/huggingface
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
       - hf-cache:/home/node/.cache/huggingface
     ports:
@@ -104,6 +105,7 @@ services:
       # Enriquece cada documento con su embedding antes del upsert (ADR-0016).
       SEARCH_SEMANTIC_ENABLED: ${SEARCH_SEMANTIC_ENABLED:-true}
       SEARCH_EMBEDDING_CACHE_DIR: /home/node/.cache/huggingface
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
       - hf-cache:/home/node/.cache/huggingface
 

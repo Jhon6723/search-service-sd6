@@ -20,6 +20,7 @@ import {
   SearchResponseDto,
   SuggestResponseDto,
 } from '../../domain/types/search.types';
+import { elasticsearchRequestDuration } from '../../../shared/observability/elasticsearch-metrics';
 
 /**
  * Dimension del campo embedding segun ADR-0016 (multilingual-e5-small,
@@ -54,22 +55,35 @@ export class ElasticsearchSearchAdapter
     path: string,
     init?: RequestInit,
   ): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(init?.headers || {}),
-      },
+    const stopTimer = elasticsearchRequestDuration.startTimer({
+      method: init?.method ?? 'GET',
     });
-    if (!res.ok) {
-      const body = await res.text();
-      throw new ElasticsearchRequestError(
-        `Elasticsearch HTTP ${res.status} on ${path}: ${body}`,
-        res.status,
-        path,
-      );
+
+    try {
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(init?.headers || {}),
+        },
+      });
+
+      if (!res.ok) {
+        const body = await res.text();
+        throw new ElasticsearchRequestError(
+          `Elasticsearch HTTP ${res.status} on ${path}: ${body}`,
+          res.status,
+          path,
+        );
+      }
+
+      const result = (await res.json()) as T;
+      stopTimer({ outcome: 'success' });
+      return result;
+    } catch (error) {
+      stopTimer({ outcome: 'error' });
+      throw error;
     }
-    return (await res.json()) as T;
   }
 
   /**
