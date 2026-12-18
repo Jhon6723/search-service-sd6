@@ -8,11 +8,11 @@ Arquitectura limpia de cuatro capas, homóloga a ocr-service (precedente ADR-000
 
 - domain: tipos del contrato (OcrCompletedEvent con bloque metadata/permissions del ADR-0015, SearchDocumentRecord, DTOs de consulta), puertos (SearchIndexStore, EmbeddingProvider) y mappers.
 - application: casos de uso de consulta (SearchDocumentsUseCase, SuggestDocumentsUseCase) y de indexación (ProcessOcrCompletedUseCase).
-- infrastructure: adaptador Elasticsearch detrás de los puertos SearchIndexStore y SearchQueryStore (upsert por document_id, ensureIndex, búsqueda, sugerencias, ping de readiness), verificador JWT con jose (JoseTokenVerifier) y proveedor de embeddings sintético temporal solo para tests.
+- infrastructure: adaptador Elasticsearch detrás de los puertos SearchIndexStore y SearchQueryStore (upsert por document_id, ensureIndex, búsqueda, sugerencias, ping de readiness), verificador JWT con jose (JoseTokenVerifier), proveedor de embeddings locales sobre ONNX y Transformers.js con multilingual-e5-small (TransformersEmbeddingProvider, ADR-0016), adaptador sintético para pruebas unitarias y métricas/trazas OpenTelemetry y Prometheus.
 - presentation: controlador HTTP GET /v1/search y GET /v1/suggest, SearchJwtGuard, filtro de excepciones con cuerpo de error uniforme y validación de parámetros.
 - shared: configuración por entorno con validación fail-closed, health y logging JSON con correlation_id.
 
-Dos entrypoints:
+Tres entrypoints:
 
 - API de consulta: src/main.ts levanta el HTTP de NestJS con la API de búsqueda protegida por JWT.
 - Indexador: src/indexer/main.ts levanta un application context con el consumidor AMQP de la cola search.indexing.
@@ -256,7 +256,7 @@ Dockerfile multi-stage (node:20.19.5-alpine, usuario no root, healthcheck propio
 
 ## Referencias
 
-- Contrato preliminar: ocr-service/docs/openapi-search-v1.yaml
+- Contrato OpenAPI: `ocr-service/docs/openapi-search-v1.yaml`
 - Evaluación CAP y mappings: ocr-service/docs/poc-busqueda-cap-evaluacion.md
 - Semilla PoC: ocr-service/pocs/search-poc/
 - ADR-0010 (Elasticsearch), ADR-0015 (metadatos y permisos en OcrCompleted), ADR-0016 (embeddings locales), ADR-0017 (mini UI) en ocr-service/docs/adr/
